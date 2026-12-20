@@ -5,11 +5,16 @@ use serde_json::{json, Map, Value};
 
 pub type Settings = Map<String, Value>;
 
+fn data_override() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("CLIPNEST_DATA").filter(|path| !path.is_empty())?);
+    Some(std::path::absolute(&path).unwrap_or(path))
+}
+
 /// %LOCALAPPDATA%\ClipNest, or CLIPNEST_DATA for a throwaway folder (development and tests), so a test
 /// build never shares settings, clips database or journal with the installed app.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CLIPNEST_DATA") {
-        return PathBuf::from(dir);
+    if let Some(dir) = data_override() {
+        return dir;
     }
     match std::env::var_os("LOCALAPPDATA") {
         Some(base) => PathBuf::from(base).join("ClipNest"),
@@ -17,16 +22,17 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-/// The preview uses a private packaged runtime. Development builds default to
-/// the engine under local app data.
+/// A staged host loads its neighboring OBS files. For the app, an explicit
+/// CLIPNEST_DATA takes precedence over a packaged or default runtime.
 pub fn engine_dir() -> PathBuf {
-    if let Some(engine) = std::env::current_exe().ok().as_deref().and_then(packaged_engine_dir) {
-        return engine;
+    let exe = std::env::current_exe().ok();
+    let packaged = exe.as_deref().and_then(packaged_engine_dir);
+    let staged_host = exe.as_deref().and_then(Path::file_name)
+        .is_some_and(|name| name.eq_ignore_ascii_case(crate::client::HOST_NAME));
+    if let Some(engine) = packaged.as_ref().filter(|_| staged_host) {
+        return engine.clone();
     }
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(base) => PathBuf::from(base).join("ClipNest").join("engine"),
-        None => data_dir().join("engine"),
-    }
+    data_override().map(|data| data.join("engine")).or(packaged).unwrap_or_else(|| data_dir().join("engine"))
 }
 
 fn packaged_engine_dir(exe: &Path) -> Option<PathBuf> {
@@ -278,8 +284,11 @@ fn old_default_audio_tracks() -> Vec<String> {
 }
 
 pub fn defaults() -> Settings {
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
-    json!({"output": format!("{home}\\Videos\\ClipNest"), "replay_seconds": 90, "storage_limit_gb": 0, "replay_mode": "classic",
+    let output = data_override().map(|data| data.join("clips")).unwrap_or_else(|| {
+        let home = std::env::var_os("USERPROFILE").unwrap_or_default();
+        PathBuf::from(home).join("Videos").join("ClipNest")
+    });
+    json!({"output": output, "replay_seconds": 90, "storage_limit_gb": 0, "replay_mode": "classic",
            "width": 1920, "height": 1080, "fps": 60, "bitrate": 20000, "encoder": "NVIDIA H.264", "nvenc_preset": "p4", "hdr": false,
            "mic_device": "default", "desktop_device": "default", "audio_bitrate": 192, "mic_bitrate": 192,
            "monitor_property": "monitor_id", "monitor_value": null, "capture_method": 2, "capture_target": "games", "window_value": "",

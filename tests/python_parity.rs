@@ -46,6 +46,29 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn disposable_sessions_keep_runtime_and_default_clips_inside_the_data_root() {
+    const DATA: &str = "CLIPNEST_TEST_EXPECT_ISOLATED_DATA";
+    if let Some(data) = std::env::var_os(DATA) {
+        let data = PathBuf::from(data);
+        assert_eq!(config::data_dir(), data);
+        assert_eq!(config::engine_dir(), data.join("engine"));
+        assert_eq!(config::defaults()["output"].as_str(), data.join("clips").to_str());
+        return;
+    }
+
+    // A fresh process keeps this test's environment separate from the parallel tests.
+    let root = Scratch::new();
+    let data = root.0.join("disposable");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "disposable_sessions_keep_runtime_and_default_clips_inside_the_data_root", "--nocapture"])
+        .env(DATA, &data)
+        .env("CLIPNEST_DATA", &data)
+        .env("LOCALAPPDATA", root.0.join("installed"))
+        .output().unwrap();
+    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+}
+
+#[test]
 fn archives_only_nonempty_staged_clips() {
     let root = Scratch::new();
     let unrelated = root.write("other/clip.mkv", b"unrelated");
