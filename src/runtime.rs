@@ -127,7 +127,11 @@ fn install(archive: &Path, data: &Path, engine: &Path) -> Result<(), String> {
         if let Some(parent) = engine.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::rename(&staging, engine).map_err(|e| format!("Could not install the recorder runtime: {e}"))?;
+        // The engine may sit in the app's own folder (installed preview), on another drive than the data folder.
+        if std::fs::rename(&staging, engine).is_err() {
+            copy_tree(&staging, engine).map_err(|e| format!("Could not install the recorder runtime: {e}"))?;
+            let _ = std::fs::remove_dir_all(&staging);
+        }
     }
     std::fs::write(engine.join("portable_mode.txt"), b"").map_err(|e| e.to_string())?;
     std::fs::write(version_file(engine), OBS_VERSION).map_err(|e| e.to_string())?;
