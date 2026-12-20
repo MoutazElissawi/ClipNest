@@ -47,7 +47,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 1. Phase 4: `src/bin/clipnest.rs` app with Slint: window, tray (tray-icon crate), toast notifications, engine thread,
    hotkeys, system events, autostart. Design decision pending: current Classic/Dial look vs one of the 2026-12-15 concepts.
 2. Real-OBS checks when the user is not playing: host Initialize/replay/save/shutdown in a throwaway LOCALAPPDATA,
-   then the engine end to end.
+   then the engine end to end. The ignored `tests/obs_smoke.rs` check covers the host sequence and has been compiled.
 3. Phase 5 editor UI integration with the FFmpeg preview worker.
 
 - 2026-12-20 (Claude): Clips favourite toggle (in place, keeps thumbnails) and delete with a 6 s Undo bar; the file goes to the Recycle Bin (SHFileOperationW) when the window ends. Built and unit tests pass; not run in the live app yet (would start OBS).
