@@ -1,5 +1,7 @@
-// ClipNest's window and notification, in the Classic dark look of the Python app.
-import { ComboBox, LineEdit, CheckBox, ListView } from "std-widgets.slint";
+// ClipNest's window and notification. Classic dark by default; a theme file recolours every role below and
+// may switch the Capture page to the Dial layout, as in the Python app.
+import { ComboBox, LineEdit, CheckBox, ListView, ScrollView, Palette as StdPalette } from "std-widgets.slint";
+import "../assets/Sora.ttf"; // the Dial theme's font, built in because Slint cannot load fonts at run time
 
 export struct ClipRow {
     name: string,
@@ -11,18 +13,34 @@ export struct ClipRow {
     favorite: bool,
 }
 
-global Palette {
-    out property <color> ground: #161616;
-    out property <color> sidebar: #191919;
-    out property <color> panel: #282828;
-    out property <color> raised: #323232;
-    out property <color> text: #eeeeee;
-    out property <color> muted: #c3c3c3;
-    out property <color> faint: #8a8a8a;
-    out property <color> accent: #76b900;
-    out property <color> accent-hover: #a4d65e;
-    out property <color> recording: #8d354b;
-    out property <color> recording-edge: #ff91a7;
+// The Classic colours. Rust reads these at start-up as the built-in look and overwrites them for a theme.
+export global Palette {
+    in-out property <color> ground: #161616;
+    in-out property <color> sidebar: #191919;
+    in-out property <color> panel: #282828;
+    in-out property <color> raised: #323232;
+    in-out property <color> text: #eeeeee;
+    in-out property <color> bright: #ffffff;
+    in-out property <color> muted: #c3c3c3;
+    in-out property <color> faint: #8a8a8a;
+    in-out property <color> accent: #76b900;
+    in-out property <color> accent-hover: #a4d65e;
+    in-out property <color> on-accent: #101500;
+    in-out property <color> recording: #8d354b;
+    in-out property <color> recording-edge: #ff91a7;
+    in-out property <color> error-fill: #c8364f;
+    in-out property <color> hover: #202020;
+    in-out property <color> track: #202020;
+    in-out property <color> button-hover: #3a3a3a;
+    in-out property <color> disabled: #242424;
+    in-out property <color> row-hover: #303030;
+    in-out property <color> thumb: #1c1c1c;
+    in-out property <color> toast: #232323;
+    in-out property <color> toast-edge: #3a3a3a;
+    in-out property <color> card: #101010;
+    in-out property <color> border: #3b3b3b;
+    // Empty means the system font.
+    in-out property <string> font: "";
 }
 
 component NavItem inherits Rectangle {
@@ -31,14 +49,16 @@ component NavItem inherits Rectangle {
     callback clicked;
     height: 36px;
     border-radius: 6px;
-    background: active ? Palette.panel : touch.has-hover ? #202020 : transparent;
+    background: active ? Palette.panel : touch.has-hover ? Palette.hover : transparent;
     Text {
         x: 12px;
+        width: parent.width - 24px;
         text: root.text;
-        color: root.active ? #ffffff : Palette.muted;
+        color: root.active ? Palette.bright : Palette.muted;
         font-size: 14px;
         font-weight: root.active ? 600 : 400;
         vertical-alignment: center;
+        overflow: elide;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -50,16 +70,17 @@ component ActionButton inherits Rectangle {
     in property <bool> primary;
     in property <bool> danger;
     in property <bool> enabled: true;
+    in property <length> radius: 8px;
     callback clicked;
     height: 38px;
     min-width: 150px;
-    border-radius: 8px;
+    border-radius: radius;
     border-width: danger ? 1px : 0px;
     border-color: Palette.recording-edge;
-    background: !enabled ? #242424 : danger ? Palette.recording : primary ? (touch.has-hover ? Palette.accent-hover : Palette.accent) : (touch.has-hover ? #3a3a3a : Palette.raised);
+    background: !enabled ? Palette.disabled : danger ? Palette.recording : primary ? (touch.has-hover ? Palette.accent-hover : Palette.accent) : (touch.has-hover ? Palette.button-hover : Palette.raised);
     Text {
         text: root.text;
-        color: !root.enabled ? Palette.faint : root.primary && !root.danger ? #101500 : #ffffff;
+        color: !root.enabled ? Palette.faint : root.primary && !root.danger ? Palette.on-accent : Palette.bright;
         font-size: 14px;
         font-weight: 600;
         horizontal-alignment: center;
@@ -74,13 +95,15 @@ component ActionButton inherits Rectangle {
 component Meter inherits Rectangle {
     in property <string> label;
     in property <float> level;
+    in property <length> label-width: 90px;
+    in property <brush> groove: Palette.track;
     height: 22px;
     HorizontalLayout {
         spacing: 12px;
-        Text { text: root.label; color: Palette.muted; width: 90px; vertical-alignment: center; }
+        Text { text: root.label; color: Palette.muted; width: root.label-width; vertical-alignment: center; }
         Rectangle {
             border-radius: 3px;
-            background: #202020;
+            background: root.groove;
             Rectangle {
                 x: 0;
                 width: parent.width * clamp(root.level, 0, 1);
@@ -103,6 +126,167 @@ component Row inherits HorizontalLayout {
     Text { text: root.value; color: Palette.text; horizontal-alignment: right; }
 }
 
+// The Dial layout's pieces, after dial_page.py.
+
+// A segmented switch whose thumb slides to the chosen option. Click an option or use the arrow keys.
+component SlideSwitch inherits Rectangle {
+    in property <[string]> options;
+    // -1 shows no option, for a value the switch does not offer.
+    in property <int> index;
+    in property <bool> enabled: true;
+    callback changed(int);
+    height: 38px;
+    border-radius: self.height / 2;
+    background: Palette.raised;
+    opacity: enabled ? 1 : 0.45;
+    property <length> cell: (self.width - 6px) / max(1, options.length);
+    if root.index >= 0: Rectangle {
+        x: 3px + root.index * root.cell;
+        y: 3px;
+        width: root.cell;
+        height: root.height - 6px;
+        border-radius: self.height / 2;
+        background: Palette.accent;
+        animate x { duration: 320ms; easing: ease-out-back; }
+    }
+    for option[i] in root.options: Text {
+        x: 3px + i * root.cell;
+        width: root.cell;
+        height: root.height;
+        text: option;
+        color: i == root.index ? Palette.on-accent : Palette.muted;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow && root.index > 0) {
+                root.changed(root.index - 1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.index < root.options.length - 1) {
+                root.changed(max(0, root.index) + 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    if keys.has-focus: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1.5px;
+        border-color: Palette.accent;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            keys.focus();
+            let chosen = clamp(floor((self.mouse-x - 3px) / root.cell), 0, root.options.length - 1);
+            if (chosen != root.index) {
+                root.changed(chosen);
+            }
+        }
+    }
+}
+
+// The ClipNest mark inside a ring that is lit while Instant Replay holds the last seconds.
+component ReplayDial inherits Rectangle {
+    in property <bool> on;
+    in property <string> seconds;
+    property <length> side: min(self.width, self.height) - 4px;
+    property <length> ring: max(10px, self.side * 0.045);
+    Rectangle {
+        width: root.side - root.ring;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: root.ring;
+        border-color: root.on ? Palette.accent : Palette.raised;
+    }
+    Image {
+        source: @image-url("../assets/clipnest.png");
+        width: root.side * 0.3;
+        height: self.width;
+        y: root.height / 2 - self.height * 0.78;
+    }
+    Text {
+        y: root.height / 2 + root.side * 0.3 * 0.32;
+        text: root.on ? "Replay on" : "Replay off";
+        color: root.on ? Palette.accent : Palette.muted;
+        font-size: max(16px, root.side * 0.07);
+        font-weight: 700;
+    }
+    Text {
+        y: root.height / 2 + root.side * 0.3 * 0.32 + root.side * 0.09;
+        text: "Last " + root.seconds + " s";
+        color: Palette.muted;
+        font-size: max(12px, root.side * 0.043);
+        font-weight: 500;
+    }
+}
+
+// 0..maximum; drag or click. released fires once, when the pointer lets go.
+component GainSlider inherits Rectangle {
+    in-out property <int> value;
+    in property <int> maximum: 200;
+    callback released(int);
+    height: 20px;
+    property <length> knob: 16px;
+    function pick(x: length) { root.value = clamp(round((x - root.knob / 2) / (root.width - root.knob) * root.maximum), 0, root.maximum); }
+    Rectangle { y: (parent.height - 4px) / 2; height: 4px; border-radius: 2px; background: Palette.raised; }
+    Rectangle {
+        x: 0;
+        y: (parent.height - 4px) / 2;
+        width: root.knob / 2 + (root.width - root.knob) * root.value / root.maximum;
+        height: 4px;
+        border-radius: 2px;
+        background: Palette.accent;
+    }
+    Rectangle {
+        x: (root.width - root.knob) * root.value / root.maximum;
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: Palette.bright;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { root.pick(self.mouse-x); }
+            if (event.kind == PointerEventKind.up) { root.released(root.value); }
+        }
+        moved => { if (self.pressed) { root.pick(self.mouse-x); } }
+    }
+}
+
+component DialCard inherits Rectangle {
+    in property <string> heading;
+    background: Palette.card;
+    vertical-stretch: 0;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 16px;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 16px;
+        spacing: 10px;
+        Text { text: root.heading; color: Palette.muted; font-weight: 600; }
+        @children
+    }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    Text { text: root.label; color: Palette.muted; }
+    Text { text: root.value; color: Palette.text; font-weight: 600; horizontal-alignment: right; }
+}
+
 export component Toast inherits Window {
     in property <string> heading;
     in property <string> detail;
@@ -110,13 +294,14 @@ export component Toast inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
+    default-font-family: Palette.font;
     width: 380px;
     height: 76px;
     Rectangle {
-        background: #232323;
+        background: Palette.toast;
         border-radius: 38px;
         border-width: 1px;
-        border-color: root.tone == "error" ? Palette.recording-edge : #3a3a3a;
+        border-color: root.tone == "error" ? Palette.recording-edge : Palette.toast-edge;
         HorizontalLayout {
             padding-left: 16px;
             padding-right: 22px;
@@ -127,10 +312,10 @@ export component Toast inherits Window {
                 height: 40px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 20px;
-                background: root.tone == "error" ? #c8364f : Palette.accent;
+                background: root.tone == "error" ? Palette.error-fill : Palette.accent;
                 Text {
                     text: root.tone == "error" ? "✕" : root.tone == "saved" ? "↓" : "✓";
-                    color: root.tone == "error" ? #ffffff : #101500;
+                    color: root.tone == "error" ? Palette.bright : Palette.on-accent;
                     font-size: 20px;
                     font-weight: 700;
                     horizontal-alignment: center;
@@ -140,7 +325,7 @@ export component Toast inherits Window {
             VerticalLayout {
                 alignment: center;
                 spacing: 2px;
-                Text { text: root.heading; color: #ffffff; font-size: 15px; font-weight: 600; }
+                Text { text: root.heading; color: Palette.bright; font-size: 15px; font-weight: 600; }
                 Text { text: root.detail; color: Palette.muted; font-size: 12px; overflow: elide; max-width: 280px; }
             }
         }
@@ -156,6 +341,8 @@ export component AppWindow inherits Window {
     min-height: 560px;
     background: Palette.ground;
     default-font-size: 14px;
+    default-font-family: Palette.font;
+    init => { StdPalette.color-scheme = ColorScheme.dark; }
 
     in-out property <int> page: 0;
     in property <bool> connected;
@@ -178,6 +365,20 @@ export component AppWindow inherits Window {
     in-out property <string> query;
     in-out property <bool> favourites-only;
     in property <string> storage-line;
+
+    // The Dial layout (from the theme file) and what its Capture page shows.
+    in property <bool> dial;
+    in property <string> dial-title: "Capture";
+    in property <int> capture-switch: 0;
+    in property <string> fact-resolution;
+    in property <string> fact-fps;
+    in property <string> fact-bitrate;
+    in property <string> fact-encoder;
+    in property <string> free-space: "–";
+    in property <float> used-fraction;
+    in-out property <int> mic-gain: 100;
+    in property <string> theme-line: "Built-in ClipNest colors";
+    in property <bool> theme-error;
 
     in-out property <string> replay-seconds;
     in-out property <string> fps;
@@ -211,18 +412,24 @@ export component AppWindow inherits Window {
     callback save-replay();
     callback toggle-record();
     callback mic-mode-changed(int);
+    callback mic-gain-changed(int);
+    callback capture-switched(int);
     callback refresh-clips();
     callback filter-clips();
+    callback open-game(int);
     callback open-clip(string);
     callback show-in-folder(string);
     callback toggle-favourite(string);
     callback delete-clip(string);
     callback undo-delete();
     callback apply-settings();
+    callback load-theme();
+    callback reload-theme();
+    callback builtin-theme();
 
     HorizontalLayout {
         Rectangle {
-            width: 210px;
+            width: root.dial ? 224px : 210px;
             background: Palette.sidebar;
             VerticalLayout {
                 padding: 14px;
@@ -231,12 +438,21 @@ export component AppWindow inherits Window {
                     height: 44px;
                     spacing: 10px;
                     Image { source: @image-url("../assets/clipnest.png"); width: 24px; height: 24px; y: 10px; }
-                    Text { text: "ClipNest"; color: #ffffff; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: "ClipNest"; color: Palette.bright; font-size: 17px; font-weight: 700; vertical-alignment: center; }
                 }
                 NavItem { text: "Capture"; active: root.page == 0; clicked => { root.page = 0; } }
-                NavItem { text: "Clips & games"; active: root.page == 1; clicked => { root.page = 1; root.refresh-clips(); } }
+                if !root.dial: NavItem { text: "Clips & games"; active: root.page == 1; clicked => { root.page = 1; root.refresh-clips(); } }
                 NavItem { text: "Settings"; active: root.page == 2; clicked => { root.page = 2; } }
-                Rectangle { }
+                // The Dial keeps its games in the left menu; each opens its clips.
+                if root.dial: Text { text: "Games"; color: Palette.faint; font-size: 12px; height: 28px; vertical-alignment: bottom; }
+                if root.dial: ListView {
+                    for game[i] in root.games: NavItem {
+                        text: game;
+                        active: root.page == 1 && root.game-index == i;
+                        clicked => { root.open-game(i); }
+                    }
+                }
+                if !root.dial: Rectangle { }
                 Text { text: root.storage-line; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
             }
         }
@@ -245,11 +461,11 @@ export component AppWindow inherits Window {
             padding: 28px;
             spacing: 16px;
 
-            if root.page == 0: VerticalLayout {
+            if root.page == 0 && !root.dial: VerticalLayout {
                 spacing: 16px;
                 VerticalLayout {
                     spacing: 4px;
-                    Text { text: "Capture"; color: #ffffff; font-size: 24px; font-weight: 700; }
+                    Text { text: "Capture"; color: Palette.bright; font-size: 24px; font-weight: 700; }
                     Text { text: root.status; color: Palette.muted; wrap: word-wrap; }
                 }
                 HorizontalLayout {
@@ -285,7 +501,7 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 20px;
                             spacing: 10px;
-                            Text { text: "Session"; color: #ffffff; font-size: 16px; font-weight: 600; }
+                            Text { text: "Session"; color: Palette.bright; font-size: 16px; font-weight: 600; }
                             Row { label: "Game"; value: root.game; }
                             Row { label: "Recording time"; value: root.timecode; }
                             Row { label: "Capture"; value: root.capture-line; }
@@ -295,7 +511,7 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 20px;
                             spacing: 12px;
-                            Text { text: "Audio"; color: #ffffff; font-size: 16px; font-weight: 600; }
+                            Text { text: "Audio"; color: Palette.bright; font-size: 16px; font-weight: 600; }
                             HorizontalLayout {
                                 spacing: 12px;
                                 Text { text: "Microphone"; color: Palette.muted; width: 90px; vertical-alignment: center; }
@@ -313,13 +529,137 @@ export component AppWindow inherits Window {
                 Rectangle { }
             }
 
+            // The Dial: capture controls around the replay ring.
+            if root.page == 0 && root.dial: VerticalLayout {
+                spacing: 14px;
+                Text { text: root.dial-title; color: Palette.bright; font-size: 21px; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 18px;
+                    VerticalLayout {
+                        min-width: 240px;
+                        preferred-width: 280px;
+                        horizontal-stretch: 0;
+                        spacing: 14px;
+                        DialCard {
+                            heading: "Recording";
+                            Text { text: root.recording ? root.timecode : "00:00:00"; color: Palette.bright; font-size: 34px; font-weight: 700; }
+                            ActionButton {
+                                text: root.recording ? "Stop recording" : "Start recording";
+                                danger: root.recording;
+                                enabled: root.connected;
+                                min-width: 0;
+                                clicked => { root.toggle-record(); }
+                            }
+                        }
+                        DialCard {
+                            heading: "Capture";
+                            SlideSwitch {
+                                options: ["Screen", "Game only"];
+                                index: root.capture-switch;
+                                enabled: !root.recording;
+                                changed(i) => { root.capture-switched(i); }
+                            }
+                            Fact { label: "Resolution"; value: root.fact-resolution; }
+                            Fact { label: "Frame rate"; value: root.fact-fps; }
+                            Fact { label: "Bitrate"; value: root.fact-bitrate; }
+                            Fact { label: "Encoder"; value: root.fact-encoder; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 18px;
+                        alignment: center;
+                        ReplayDial {
+                            on: root.replay;
+                            seconds: root.replay-seconds;
+                            // Square, so the buttons sit right under the ring.
+                            height: clamp(self.width, 200px, 460px);
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 12px;
+                            if !root.connected: ActionButton {
+                                min-width: 124px;
+                                text: "Start engine";
+                                primary: true;
+                                height: 44px;
+                                radius: 22px;
+                                clicked => { root.start-engine(); }
+                            }
+                            if root.connected: ActionButton {
+                                min-width: 124px;
+                                text: root.replay ? "Stop replay" : "Start replay";
+                                height: 44px;
+                                radius: 22px;
+                                clicked => { root.toggle-replay(); }
+                            }
+                            ActionButton {
+                                min-width: 124px;
+                                text: root.saving ? "Saving..." : "Save clip";
+                                primary: true;
+                                enabled: root.replay && !root.saving;
+                                height: 44px;
+                                radius: 22px;
+                                clicked => { root.save-replay(); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        min-width: 240px;
+                        preferred-width: 280px;
+                        horizontal-stretch: 0;
+                        spacing: 14px;
+                        DialCard {
+                            heading: "Microphone";
+                            SlideSwitch {
+                                options: ["Always on", "Push to talk", "Muted"];
+                                index: root.mic-mode;
+                                changed(i) => { root.mic-mode = i; root.mic-mode-changed(i); }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "Gain"; color: Palette.muted; vertical-alignment: center; }
+                                GainSlider {
+                                    y: (parent.height - self.height) / 2;
+                                    value <=> root.mic-gain;
+                                    released(v) => { root.mic-gain-changed(v); }
+                                }
+                                Text { text: root.mic-gain + "%"; color: Palette.text; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
+                            }
+                        }
+                        DialCard {
+                            heading: "Free space";
+                            Text { text: root.free-space; color: Palette.bright; font-size: 24px; font-weight: 700; }
+                            Rectangle {
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Palette.raised;
+                                Rectangle {
+                                    x: 0;
+                                    width: parent.width * clamp(root.used-fraction, 0, 1);
+                                    border-radius: 4px;
+                                    background: Palette.accent;
+                                }
+                            }
+                        }
+                        DialCard {
+                            heading: "Audio";
+                            Meter { label: "Microphone"; level: root.mic-level; label-width: 92px; groove: Palette.raised; }
+                            Meter { label: "Desktop"; level: root.desktop-level; label-width: 92px; groove: Palette.raised; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
             if root.page == 1: VerticalLayout {
                 spacing: 14px;
                 HorizontalLayout {
                     spacing: 12px;
                     VerticalLayout {
                         spacing: 4px;
-                        Text { text: "Clips & games"; color: #ffffff; font-size: 24px; font-weight: 700; }
+                        Text { text: "Clips & games"; color: Palette.bright; font-size: 24px; font-weight: 700; }
                         Text { text: root.clips-note; color: Palette.muted; }
                     }
                     ActionButton { text: "Refresh"; width: 120px; clicked => { root.refresh-clips(); } }
@@ -332,14 +672,14 @@ export component AppWindow inherits Window {
                 }
                 if root.pending-delete != "": HorizontalLayout {
                     spacing: 12px;
-                    Text { text: "Deleted " + root.pending-delete; color: #ffffff; vertical-alignment: center; }
+                    Text { text: "Deleted " + root.pending-delete; color: Palette.bright; vertical-alignment: center; }
                     ActionButton { text: "Undo"; width: 100px; height: 32px; clicked => { root.undo-delete(); } }
                 }
                 Card {
                     ListView {
                         for clip in root.clips: Rectangle {
                             height: 76px;
-                            background: row-touch.has-hover ? #303030 : transparent;
+                            background: row-touch.has-hover ? Palette.row-hover : transparent;
                             row-touch := TouchArea {
                                 double-clicked => { root.open-clip(clip.path); }
                             }
@@ -353,7 +693,7 @@ export component AppWindow inherits Window {
                                     width: 107px;
                                     border-radius: 6px;
                                     clip: true;
-                                    background: #1c1c1c;
+                                    background: Palette.thumb;
                                     Image { source: clip.thumb; width: parent.width; height: parent.height; image-fit: cover; }
                                 }
                                 VerticalLayout {
@@ -361,11 +701,11 @@ export component AppWindow inherits Window {
                                     Text { text: clip.name; color: Palette.text; overflow: elide; }
                                     Text { text: clip.folder; color: Palette.faint; font-size: 12px; }
                                 }
-                                Text { text: clip.date; color: Palette.muted; width: 150px; vertical-alignment: center; }
+                                Text { text: clip.date; color: Palette.muted; width: 130px; vertical-alignment: center; }
                                 Text { text: clip.size; color: Palette.muted; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
                                 VerticalLayout {
                                     alignment: center;
-                                    ActionButton { text: clip.favorite ? "★ Favourite" : "☆ Favourite"; min-width: 120px; height: 32px; clicked => { root.toggle-favourite(clip.path); } }
+                                    ActionButton { text: clip.favorite ? "★" : "☆"; min-width: 36px; max-width: 36px; height: 32px; clicked => { root.toggle-favourite(clip.path); } }
                                 }
                                 VerticalLayout {
                                     alignment: center;
@@ -383,36 +723,62 @@ export component AppWindow inherits Window {
 
             if root.page == 2: VerticalLayout {
                 spacing: 14px;
-                Text { text: "Settings"; color: #ffffff; font-size: 24px; font-weight: 700; }
-                Card {
-                    max-width: 760px;
+                Text { text: "Settings"; color: Palette.bright; font-size: 24px; font-weight: 700; }
+                ScrollView {
                     VerticalLayout {
-                        padding: 20px;
-                        spacing: 10px;
-                        HorizontalLayout { spacing: 12px; Text { text: "Clips folder"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.output; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Capture"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Games only", "Display", "All displays", "Window", "Game"]; current-index <=> root.capture-index; } }
-                        if root.capture-index == 1: HorizontalLayout { spacing: 12px; Text { text: "Display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.monitor-names; current-index <=> root.monitor-index; } }
-                        if root.capture-index >= 3: HorizontalLayout { spacing: 12px; Text { text: "Window"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.window-names; current-index <=> root.window-index; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Microphone"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.mic-names; current-index <=> root.mic-index; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Desktop audio"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.output-names; current-index <=> root.output-index; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Replay mode"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Classic (in memory)", "Continuous (on disk)"]; current-index <=> root.replay-mode-index; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Replay length (seconds)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-seconds; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Encoder"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.encoders; current-index <=> root.encoder-index; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Frame rate"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.fps; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.bitrate; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Save replay shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-key; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Record shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.record-key; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Push-to-talk key"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.ptt-key; } }
-                        CheckBox { text: "Start ClipNest when you sign in to Windows"; checked <=> root.launch-at-login; }
-                        CheckBox { text: "Start the engine and replay whenever ClipNest opens"; checked <=> root.auto-replay; }
-                        CheckBox { text: "Keep ClipNest running in the tray when its window is closed"; checked <=> root.close-to-tray; }
-                        CheckBox { text: "Show notifications"; checked <=> root.notifications-enabled; }
-                        HorizontalLayout { spacing: 12px; Text { text: "Notification corner"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Top right", "Top left", "Bottom right", "Bottom left"]; current-index <=> root.corner-index; } }
-                        HorizontalLayout { spacing: 12px; Text { text: "Notification seconds"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.notification-seconds; } }
-                        HorizontalLayout { alignment: start; ActionButton { text: "Apply"; primary: true; width: 140px; clicked => { root.apply-settings(); } } }
+                        alignment: start;
+                        spacing: 14px;
+                        Card {
+                            max-width: 760px;
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 10px;
+                                HorizontalLayout { spacing: 12px; Text { text: "Clips folder"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.output; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Capture"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Games only", "Display", "All displays", "Window", "Game"]; current-index <=> root.capture-index; } }
+                                if root.capture-index == 1: HorizontalLayout { spacing: 12px; Text { text: "Display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.monitor-names; current-index <=> root.monitor-index; } }
+                                if root.capture-index >= 3: HorizontalLayout { spacing: 12px; Text { text: "Window"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.window-names; current-index <=> root.window-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Microphone"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.mic-names; current-index <=> root.mic-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Desktop audio"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.output-names; current-index <=> root.output-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Replay mode"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Classic (in memory)", "Continuous (on disk)"]; current-index <=> root.replay-mode-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Replay length (seconds)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-seconds; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Encoder"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.encoders; current-index <=> root.encoder-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Frame rate"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.fps; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.bitrate; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Save replay shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-key; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Record shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.record-key; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Push-to-talk key"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.ptt-key; } }
+                                CheckBox { text: "Start ClipNest when you sign in to Windows"; checked <=> root.launch-at-login; }
+                                CheckBox { text: "Start the engine and replay whenever ClipNest opens"; checked <=> root.auto-replay; }
+                                CheckBox { text: "Keep ClipNest running in the tray when its window is closed"; checked <=> root.close-to-tray; }
+                                CheckBox { text: "Show notifications"; checked <=> root.notifications-enabled; }
+                                HorizontalLayout { spacing: 12px; Text { text: "Notification corner"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Top right", "Top left", "Bottom right", "Bottom left"]; current-index <=> root.corner-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Notification seconds"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.notification-seconds; } }
+                                HorizontalLayout { alignment: start; ActionButton { text: "Apply"; primary: true; width: 140px; clicked => { root.apply-settings(); } } }
+                            }
+                        }
+                        // Appearance applies at once and is saved straight away, like the Python app's theme buttons.
+                        Card {
+                            max-width: 760px;
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 10px;
+                                Text { text: "Appearance"; color: Palette.bright; font-size: 16px; font-weight: 600; }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Color theme file"; color: Palette.muted; width: 180px; }
+                                    Text { text: root.theme-line; color: root.theme-error ? Palette.recording-edge : Palette.text; wrap: word-wrap; }
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 10px;
+                                    ActionButton { text: "Load theme"; min-width: 130px; clicked => { root.load-theme(); } }
+                                    ActionButton { text: "Reload"; min-width: 100px; clicked => { root.reload-theme(); } }
+                                    ActionButton { text: "Built-in colors"; min-width: 150px; clicked => { root.builtin-theme(); } }
+                                }
+                            }
+                        }
                     }
                 }
-                Rectangle { }
             }
 
             Text {

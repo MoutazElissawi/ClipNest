@@ -52,3 +52,10 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 
 - 2026-12-20 (Claude): Clips favourite toggle (in place, keeps thumbnails) and delete with a 6 s Undo bar; the file goes to the Recycle Bin (SHFileOperationW) when the window ends. Built and unit tests pass; not run in the live app yet (would start OBS).
 - 2026-12-20 (Claude): notification settings (show, corner, seconds) wired; toasts sit in the chosen corner of the work area, 2-10 s, errors at least 6 s, like Python. A failed Recycle Bin move shows in the window's message line.
+- 2026-12-20 (Claude): themes and the Dial. `src/theme.rs` loads v1/v2 theme files with Python's checks and messages (6 tests,
+  incl. the shipped dial.json). Every colour in app.slint is now a Palette role; a theme recolours window and toast by role.
+  Sora is built in (assets/Sora.ttf, OFL); other theme fonts fall back with a note. Dial layout: Capture page (cards, replay
+  ring, slide switches, themed gain slider, free space, meters) and games in the left menu. Appearance settings: Load theme
+  (Windows file dialog), Reload, Built-in colors, saved live. Std widgets forced to the dark scheme. Clip rows: star button.
+  `clipnest --snapshot <folder> [theme.json]` renders every page and the toast to JPEGs offscreen (no engine/OBS): use it to
+  check UI changes while the user plays.

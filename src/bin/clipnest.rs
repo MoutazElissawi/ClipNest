@@ -11,7 +11,7 @@ use clipnest::config::{self, Settings};
 use clipnest::engine::{Command, Engine, Event, Paths, AUTO_START_RETRIES, DESKTOP, MIC};
 use clipnest::hotkeys::Hotkeys;
 use clipnest::system_events::SystemEvents;
-use clipnest::{autostart, library};
+use clipnest::{autostart, library, theme};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
@@ -140,6 +140,45 @@ fn fill_settings(ui: &AppWindow, settings: &Settings) {
     ui.set_capture_index(CAPTURE_TARGETS.iter().position(|t| *t == target).unwrap_or(1) as i32);
     let mode = text(settings, "replay_mode");
     ui.set_replay_mode_index(REPLAY_MODES.iter().position(|m| *m == mode).unwrap_or(0) as i32);
+    ui.set_fact_resolution(format!("{} × {}", text(settings, "width"), text(settings, "height")).into());
+    ui.set_fact_fps(format!("{} fps", text(settings, "fps")).into());
+    ui.set_fact_bitrate(format!("{} kbps", thousands(config::int(settings, "bitrate").unwrap_or(0))).into());
+    ui.set_fact_encoder(text(settings, "encoder").into());
+    ui.set_mic_gain(config::int(settings, "mic_volume").unwrap_or(100) as i32);
+    show_capture_switch(ui, &text(settings, "capture_target"));
+}
+
+/// 15000 -> "15,000", as the Python Dial shows the bitrate.
+fn thousands(value: i64) -> String {
+    let digits = value.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
+/// The Dial's Screen / Game only switch offers two of the capture targets; any other shows no option.
+const DIAL_TARGETS: [&str; 2] = ["display", "games"];
+
+thread_local! {
+    /// A target picked on the Dial, kept on screen until the engine reports it or 15 s pass, so state
+    /// updates from before the change do not flick the switch back.
+    static HELD_TARGET: std::cell::Cell<Option<(i32, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+fn show_capture_switch(ui: &AppWindow, target: &str) {
+    let index = DIAL_TARGETS.iter().position(|t| *t == target).map_or(-1, |i| i as i32);
+    if let Some((held, since)) = HELD_TARGET.with(|h| h.get()) {
+        if held != index && since.elapsed() < Duration::from_secs(15) {
+            return;
+        }
+        HELD_TARGET.with(|h| h.set(None));
+    }
+    ui.set_capture_switch(index);
 }
 
 /// The settings with the window's fields applied; numbers stay numbers, as validate expects.
@@ -219,12 +258,23 @@ fn refresh_clips(ui: slint::Weak<AppWindow>, output: String) {
             }
         }
         let storage = library::storage_usage(&root, &cancel);
+        let space = storage.as_ref().and_then(|s| s.free.zip(s.capacity));
         let storage_line = storage.map(|s| format!("{} clips · {}{}", s.count, size_text(s.bytes),
             s.free.map(|f| format!(" · {} free", size_text(f))).unwrap_or_default())).unwrap_or_default();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui.upgrade() else { return };
             ALL_CLIPS.with(|all| *all.borrow_mut() = (clips, truncated));
             ui.set_storage_line(storage_line.into());
+            match space {
+                Some((free, capacity)) if capacity > 0 => {
+                    ui.set_free_space(format!("{} GB", thousands((free as f64 / 1024f64.powi(3)).round() as i64)).into());
+                    ui.set_used_fraction(capacity.saturating_sub(free) as f32 / capacity as f32);
+                }
+                _ => {
+                    ui.set_free_space("Unavailable".into());
+                    ui.set_used_fraction(0.0);
+                }
+            }
             apply_filter(&ui);
         });
     });
@@ -422,6 +472,10 @@ fn show_toast(toast: &Toast, title: &str, detail: &str, tone: &str, seconds: u64
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == "--snapshot") {
+        return snapshot(&args[at + 1..]);
+    }
     let data = config::data_dir();
     let _ = std::fs::create_dir_all(&data);
     log_to_file(&data);
@@ -446,7 +500,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let ui = AppWindow::new()?;
     let toast = Toast::new()?;
+    CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());
     fill_settings(&ui, &settings);
+    let _ = show_theme(&ui, &toast, &text(&settings, "theme_file"));
 
     let hotkey_commands = commands.clone();
     let ptt_state: Arc<Mutex<Option<Arc<App>>>> = Arc::default();
@@ -505,6 +561,67 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         ui.on_show_in_folder(|path| {
             let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.as_str())).spawn();
+        });
+        let a = app.clone();
+        ui.on_mic_gain_changed(move |volume| {
+            a.settings.lock().unwrap().insert("mic_volume".into(), volume.into());
+            a.mic(false);
+        });
+        let weak = ui.as_weak();
+        let a = app.clone();
+        ui.on_capture_switched(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_recording() {
+                ui.set_message("Stop recording before switching between screen and game capture.".into());
+                ui.set_message_error(true);
+                return;
+            }
+            let Some(target) = DIAL_TARGETS.get(index.max(0) as usize) else { return };
+            HELD_TARGET.with(|h| h.set(Some((index, std::time::Instant::now()))));
+            ui.set_capture_switch(index);
+            let mut settings = a.settings.lock().unwrap().clone();
+            settings.insert("capture_target".into(), (*target).into());
+            // Capture settings apply only while replay is stopped, so replay stops around the change.
+            let restart = ui.get_connected() && ui.get_replay();
+            if restart {
+                a.send(Command::ToggleReplay);
+            }
+            a.send(Command::Apply(settings));
+            if restart {
+                a.send(Command::ToggleReplay);
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_open_game(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_game_index(index);
+            ui.set_page(1);
+            apply_filter(&ui);
+        });
+        let weak = ui.as_weak();
+        let toast_weak = toast.as_weak();
+        let a = app.clone();
+        ui.on_load_theme(move || {
+            let (Some(ui), Some(toast)) = (weak.upgrade(), toast_weak.upgrade()) else { return };
+            let current = text(&a.settings.lock().unwrap(), "theme_file");
+            if let Some(path) = choose_theme_file(&current) {
+                select_theme(&ui, &toast, &a, &path);
+            }
+        });
+        let weak = ui.as_weak();
+        let toast_weak = toast.as_weak();
+        let a = app.clone();
+        ui.on_reload_theme(move || {
+            let (Some(ui), Some(toast)) = (weak.upgrade(), toast_weak.upgrade()) else { return };
+            let current = text(&a.settings.lock().unwrap(), "theme_file");
+            select_theme(&ui, &toast, &a, &current);
+        });
+        let weak = ui.as_weak();
+        let toast_weak = toast.as_weak();
+        let a = app.clone();
+        ui.on_builtin_theme(move || {
+            let (Some(ui), Some(toast)) = (weak.upgrade(), toast_weak.upgrade()) else { return };
+            select_theme(&ui, &toast, &a, "");
         });
         let weak = ui.as_weak();
         ui.on_toggle_favourite(move |path| {
@@ -632,7 +749,12 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             }
             let game = state["game"].as_str().or(state["app"]["category"].as_str()).unwrap_or("Desktop");
             ui.set_game(game.into());
+            ui.set_dial_title(match state["app"]["category"].as_str() {
+                Some(category) if !category.is_empty() => format!("Saving to {category}"),
+                _ => "Capture".to_string(),
+            }.into());
             let settings = app.settings.lock().unwrap();
+            show_capture_switch(ui, state["capture_target"].as_str().unwrap_or(&text(&settings, "capture_target")));
             ui.set_capture_line(format!("{} · {} fps · {}", state["capture_target"].as_str().unwrap_or("display"),
                                         text(&settings, "fps"), text(&settings, "encoder")).into());
             let status = if !connected {
@@ -694,4 +816,245 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             let _ = toast.hide();
         }
     }
+}
+
+
+// Themes. A theme file recolours the window's palette by role, may name the Dial layout, and may name a font.
+
+/// Palette fields, in app.slint's order.
+const PALETTE_FIELDS: [&str; 24] = ["ground", "sidebar", "panel", "raised", "text", "bright", "muted", "faint", "accent", "accent-hover",
+    "on-accent", "recording", "recording-edge", "error-fill", "hover", "track", "button-hover", "disabled", "row-hover", "thumb",
+    "toast", "toast-edge", "card", "border"];
+
+/// Fonts built into the app (app.slint imports them), by the file name a theme gives and their family.
+const BUILT_IN_FONTS: [(&str, &str); 1] = [("Sora.ttf", "Sora")];
+
+thread_local! {
+    static CLASSIC: std::cell::RefCell<Vec<(&'static str, slint::Color)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hex(color: &str) -> slint::Color {
+    let value = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0);
+    slint::Color::from_rgb_u8((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+/// `a` moved toward `b` by `t` (0..1).
+fn mix(a: slint::Color, b: slint::Color, t: f32) -> slint::Color {
+    let step = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    slint::Color::from_rgb_u8(step(a.red(), b.red()), step(a.green(), b.green()), step(a.blue(), b.blue()))
+}
+
+/// Each palette field from the theme's roles: the same meaning the Python app gives its colours.
+fn themed_colors(theme: &theme::Theme) -> Vec<(&'static str, slint::Color)> {
+    let role = |name: &str| hex(&theme.colors[name]);
+    let white = slint::Color::from_rgb_u8(255, 255, 255);
+    vec![
+        ("ground", role("background")), ("sidebar", role("surface")), ("panel", role("raised")), ("raised", role("border")),
+        ("text", role("text")), ("bright", role("text")), ("muted", role("muted")), ("faint", mix(role("muted"), role("background"), 0.35)),
+        ("accent", role("accent")), ("accent-hover", role("accent_hover")), ("on-accent", role("accent_text")),
+        ("recording", role("danger")), ("recording-edge", mix(role("danger_hover"), white, 0.4)), ("error-fill", role("danger_hover")),
+        ("hover", mix(role("surface"), role("raised"), 0.5)), ("track", role("background")),
+        ("button-hover", mix(role("border"), role("text"), 0.12)), ("disabled", role("surface")), ("row-hover", role("border")),
+        ("thumb", role("surface")), ("toast", role("raised")), ("toast-edge", role("border")), ("card", role("background")),
+        ("border", role("border")),
+    ]
+}
+
+fn palette_color(p: &Palette, field: &str) -> slint::Color {
+    match field {
+        "ground" => p.get_ground(), "sidebar" => p.get_sidebar(), "panel" => p.get_panel(), "raised" => p.get_raised(),
+        "text" => p.get_text(), "bright" => p.get_bright(), "muted" => p.get_muted(), "faint" => p.get_faint(),
+        "accent" => p.get_accent(), "accent-hover" => p.get_accent_hover(), "on-accent" => p.get_on_accent(),
+        "recording" => p.get_recording(), "recording-edge" => p.get_recording_edge(), "error-fill" => p.get_error_fill(),
+        "hover" => p.get_hover(), "track" => p.get_track(), "button-hover" => p.get_button_hover(), "disabled" => p.get_disabled(),
+        "row-hover" => p.get_row_hover(), "thumb" => p.get_thumb(), "toast" => p.get_toast(), "toast-edge" => p.get_toast_edge(),
+        "card" => p.get_card(), "border" => p.get_border(),
+        _ => unreachable!("unknown palette field {field}"),
+    }
+}
+
+fn set_palette_color(p: &Palette, field: &str, c: slint::Color) {
+    match field {
+        "ground" => p.set_ground(c), "sidebar" => p.set_sidebar(c), "panel" => p.set_panel(c), "raised" => p.set_raised(c),
+        "text" => p.set_text(c), "bright" => p.set_bright(c), "muted" => p.set_muted(c), "faint" => p.set_faint(c),
+        "accent" => p.set_accent(c), "accent-hover" => p.set_accent_hover(c), "on-accent" => p.set_on_accent(c),
+        "recording" => p.set_recording(c), "recording-edge" => p.set_recording_edge(c), "error-fill" => p.set_error_fill(c),
+        "hover" => p.set_hover(c), "track" => p.set_track(c), "button-hover" => p.set_button_hover(c), "disabled" => p.set_disabled(c),
+        "row-hover" => p.set_row_hover(c), "thumb" => p.set_thumb(c), "toast" => p.set_toast(c), "toast-edge" => p.set_toast_edge(c),
+        "card" => p.set_card(c), "border" => p.set_border(c),
+        _ => unreachable!("unknown palette field {field}"),
+    }
+}
+
+/// Recolours the window and the notification (each has its own copy of the palette) and switches the layout.
+/// None is the built-in Classic look.
+fn apply_theme(ui: &AppWindow, toast: &Toast, theme: Option<&theme::Theme>) {
+    let colors = theme.map(themed_colors).unwrap_or_else(|| CLASSIC.with(|c| c.borrow().clone()));
+    let font = theme.and_then(|t| t.font.as_deref())
+        .and_then(|f| BUILT_IN_FONTS.iter().find(|(file, _)| file.eq_ignore_ascii_case(f)))
+        .map_or("", |(_, family)| family);
+    for palette in [ui.global::<Palette>(), toast.global::<Palette>()] {
+        for (field, color) in &colors {
+            set_palette_color(&palette, field, *color);
+        }
+        palette.set_font(font.into());
+    }
+    let dial = theme.is_some_and(|t| t.layout == "dial");
+    if dial != ui.get_dial() && ui.get_page() == 1 {
+        ui.set_page(0); // the Dial opens clips from its game menu, the Classic layout from its own button
+    }
+    ui.set_dial(dial);
+}
+
+/// The line under "Color theme file", and the theme to show. A theme that fails to load keeps the built-in look.
+fn show_theme(ui: &AppWindow, toast: &Toast, file: &str) -> Result<(), String> {
+    if file.is_empty() {
+        apply_theme(ui, toast, None);
+        ui.set_theme_line("Built-in ClipNest colors".into());
+        ui.set_theme_error(false);
+        return Ok(());
+    }
+    match theme::load(std::path::Path::new(file)) {
+        Ok(theme) => {
+            apply_theme(ui, toast, Some(&theme));
+            let font_note = match &theme.font {
+                Some(font) if !BUILT_IN_FONTS.iter().any(|(f, _)| f.eq_ignore_ascii_case(font)) =>
+                    format!(". ClipNest cannot load {font} yet, so it uses the system font"),
+                _ => String::new(),
+            };
+            ui.set_theme_line(format!("{} ({file}){font_note}", theme.name).into());
+            ui.set_theme_error(false);
+            Ok(())
+        }
+        Err(error) => {
+            apply_theme(ui, toast, None);
+            ui.set_theme_line(format!("{file}: {error}").into());
+            ui.set_theme_error(true);
+            Err(error)
+        }
+    }
+}
+
+/// Shows a theme and saves the choice; a theme that does not load keeps the current look and setting.
+fn select_theme(ui: &AppWindow, toast: &Toast, app: &Arc<App>, file: &str) {
+    if !file.is_empty() {
+        if let Err(error) = theme::load(std::path::Path::new(file)) {
+            ui.set_message(format!("Theme not loaded: {error}").into());
+            ui.set_message_error(true);
+            return;
+        }
+    }
+    let _ = show_theme(ui, toast, file);
+    let mut settings = app.settings.lock().unwrap().clone();
+    settings.insert("theme_file".into(), file.into());
+    app.send(Command::Apply(settings));
+}
+
+/// The Windows open-file dialog for a theme, starting in the current theme's folder.
+fn choose_theme_file(current: &str) -> Option<String> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+    let mut buffer = vec![0u16; 1024];
+    let filter: Vec<u16> = "ClipNest themes (*.json)\0*.json\0".encode_utf16().chain([0]).collect();
+    let folder = std::path::Path::new(current).parent().filter(|p| p.is_dir()).map(|p| wide(&p.display().to_string()));
+    let title = wide("Load a ClipNest theme");
+    let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrFile = buffer.as_mut_ptr();
+    dialog.nMaxFile = buffer.len() as u32;
+    dialog.lpstrTitle = title.as_ptr();
+    dialog.lpstrInitialDir = folder.as_ref().map_or(std::ptr::null(), |f| f.as_ptr());
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// `clipnest --snapshot <folder> [theme.json]`: draws every page and the notification with sample data into JPEG
+/// files, using Slint's software renderer. It starts no engine or recorder and reads no user settings, so it is
+/// safe to run while the installed ClipNest records; it is how the UI gets checked without opening a window.
+fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    struct Offscreen(std::cell::RefCell<Vec<Rc<MinimalSoftwareWindow>>>);
+    impl slint::platform::Platform for Offscreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            self.0.borrow_mut().push(window.clone());
+            Ok(window)
+        }
+    }
+    let folder = std::path::PathBuf::from(args.first().ok_or_else(|| slint::PlatformError::Other("--snapshot needs a folder".into()))?);
+    let _ = std::fs::create_dir_all(&folder);
+    let platform = Rc::new(Offscreen(Default::default()));
+    struct Shared(Rc<Offscreen>);
+    impl slint::platform::Platform for Shared {
+        fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            self.0.create_window_adapter()
+        }
+    }
+    slint::platform::set_platform(Box::new(Shared(platform.clone()))).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    let ui = AppWindow::new()?;
+    let toast = Toast::new()?;
+    let (window, toast_window) = { let w = platform.0.borrow(); (w[0].clone(), w[1].clone()) };
+    CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());
+
+    let mut settings = config::defaults();
+    settings.insert("output".into(), r"D:\Clips".into());
+    fill_settings(&ui, &settings);
+    ui.set_connected(true);
+    ui.set_replay(true);
+    ui.set_status("Instant replay is keeping the last 90 seconds. Press Ctrl+Shift+F10 to save a clip.".into());
+    ui.set_game("Fortnite".into());
+    ui.set_dial_title("Saving to Fortnite".into());
+    ui.set_capture_line("display · 60 fps · NVIDIA H.264".into());
+    ui.set_mic_level(0.45);
+    ui.set_desktop_level(0.7);
+    ui.set_free_space("956 GB".into());
+    ui.set_used_fraction(0.48);
+    ui.set_storage_line("214 clips · 61.2 GB · 956 GB free".into());
+    ui.set_games(ModelRc::new(VecModel::from(["All games (214)", "Fortnite (120)", "Crab Champions (64)", "VALORANT (30)"]
+        .map(SharedString::from).to_vec())));
+    let rows: Vec<ClipRow> = [("Fortnite 2026-12-08 21-14-03.mp4", "Fortnite", true), ("Crab Champions 2026-12-06 19-02-41.mp4", "Crab Champions", false),
+                              ("VALORANT 2026-12-01 22-40-17.mp4", "VALORANT", false)]
+        .iter().map(|(name, folder, favorite)| ClipRow { name: (*name).into(), folder: (*folder).into(), date: "08 Dec 2026 21:14".into(),
+            size: "48.2 MB".into(), path: (*name).into(), thumb: slint::Image::default(), favorite: *favorite }).collect();
+    ui.set_clips(ModelRc::new(VecModel::from(rows)));
+    ui.set_clips_note("3 of 214 clips".into());
+    ui.set_pending_delete("Fortnite 2026-12-08 21-02-55.mp4".into());
+    toast.set_heading("Clip saved".into());
+    toast.set_detail("Fortnite 2026-12-08 21-14-03.mp4".into());
+    toast.set_tone("saved".into());
+
+    let save = |window: &MinimalSoftwareWindow, width: u32, height: u32, name: &str| {
+        window.set_size(slint::PhysicalSize::new(width, height));
+        // Let slide and hover animations settle before drawing.
+        for _ in 0..40 {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        window.request_redraw();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+        window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); });
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        let path = folder.join(name);
+        match image::RgbImage::from_raw(width, height, bytes).map(|i| i.save_with_format(&path, image::ImageFormat::Jpeg)) {
+            Some(Ok(())) => println!("{}", path.display()),
+            other => eprintln!("Could not save {}: {other:?}", path.display()),
+        }
+    };
+    let themes: Vec<(&str, String)> = std::iter::once(("classic", String::new()))
+        .chain(args.get(1).map(|file| ("theme", file.clone()))).collect();
+    for (look, file) in themes {
+        if let Err(error) = show_theme(&ui, &toast, &file) {
+            eprintln!("Theme not loaded: {error}");
+        }
+        for (page, name) in [(0, "capture"), (1, "clips"), (2, "settings")] {
+            ui.set_page(page);
+            save(&window, 1120, 720, &format!("{look}-{name}.jpg"));
+        }
+        save(&toast_window, 380, 76, &format!("{look}-toast.jpg"));
+    }
+    Ok(())
 }

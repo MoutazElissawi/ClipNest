@@ -5,7 +5,9 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 ## Claude: UI (phase 4 and editor UI)
 - [x] Wire the new Clips buttons in `ui/app.slint` (favourite toggle, delete) in `src/bin/clipnest.rs`; delete moves to the Recycle Bin with an "Undo" toast.
 - [x] Wire the notification settings (show, corner, seconds) and position toasts by corner.
-- [ ] Appearance settings and the Dial theme.
+- [x] Appearance settings and the Dial theme.
+- [ ] Frosted glass window look and its tint slider (Python's ui_theme "glass"); not ported yet.
+- [ ] Theme fonts other than the built-in Sora: Slint has no public runtime font loading in 1.19, so they fall back to the system font with a note.
 - [ ] Tag editing and Combine in the Clips page.
 - [ ] First-run setup and error dialogs.
 - [ ] Editor UI (phase 5): timeline, trim handles, per-track audio, export presets. Uses Codex's player module.

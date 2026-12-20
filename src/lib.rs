@@ -18,5 +18,6 @@ pub mod process;
 pub mod replay;
 pub mod system_events;
 pub mod tasks;
+pub mod theme;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
