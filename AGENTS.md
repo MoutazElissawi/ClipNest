@@ -42,6 +42,11 @@ Only work that builds and passes every test reaches main.
   `$p = Start-Process cargo.exe -ArgumentList 'test','-j','2' -WorkingDirectory (Get-Location) -RedirectStandardOutput build-out.log -RedirectStandardError build-err.log -PassThru -NoNewWindow; $p.PriorityClass='Idle'; $p.WaitForExit()`
 - Each folder has its own `target\`. Do not set `CARGO_TARGET_DIR` to share one.
 
+## When the user interrupts
+Handle what they asked, then go straight back to your open tasks in TASKS.md. Only stay stopped if they said to stop.
+Before starting a task, check that your claim is on main (`git log main -- TASKS.md`); a claim only on your branch
+is invisible to the other agent.
+
 ## Never
 - Never run anything that loads OBS or starts a real recorder (`clipnest3-host.exe`) unless the user says they are
   not playing. Then take the lock first: create `C:\Users\mouta\Documents\ClipNest-dev\obs-test.lock` containing
