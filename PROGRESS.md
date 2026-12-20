@@ -88,3 +88,8 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   push_recent/recent, dragged_crop (rounded even pixels; a test caught 1-0.9 truncating to 190 px); 20 editor tests.
   UI: recent clips in the header, Combine tracks into one, Allow upscaling, HDR choice for HDR clips, -1/+1 frame and
   Left/Right keys (FocusScope around the editor page), drag on the picture for a Custom crop.
+- 2026-12-20 (Claude): `clipnest --ui-check` + tests/ui_check.rs. Drives the real editor code headlessly (software renderer,
+  synthetic pointer and key events, a generated HDR test clip, throwaway CLIPNEST_DATA): drag-to-crop, the export using
+  that crop, Right/Left frame steps, first-frame stop, HDR choice shown and SDR default, Keep HDR + upscaling reaching the
+  export; also saves editor renders. It also proved the preview pipeline shows real decoded (tone-mapped) frames.
+  open_editor's loaded half is now editor_opened (callable without an event loop); offscreen()/draw() shared with --snapshot.

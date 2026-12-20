@@ -481,6 +481,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(at) = args.iter().position(|a| a == "--snapshot") {
         return snapshot(&args[at + 1..]);
     }
+    if args.iter().any(|a| a == "--ui-check") {
+        return ui_check();
+    }
     let data = config::data_dir();
     let _ = std::fs::create_dir_all(&data);
     log_to_file(&data);
@@ -1051,26 +1054,49 @@ fn choose_theme_file(current: &str) -> Option<String> {
 /// `clipnest --snapshot <folder> [theme.json]`: draws every page and the notification with sample data into JPEG
 /// files, using Slint's software renderer. It starts no engine or recorder and reads no user settings, so it is
 /// safe to run while the installed ClipNest records; it is how the UI gets checked without opening a window.
-fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
-    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    struct Offscreen(std::cell::RefCell<Vec<Rc<MinimalSoftwareWindow>>>);
-    impl slint::platform::Platform for Offscreen {
-        fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-            self.0.borrow_mut().push(window.clone());
-            Ok(window)
-        }
+/// Windows drawn by Slint's software renderer into memory instead of on screen, for --snapshot and --ui-check.
+/// Every window the app creates is kept, in creation order.
+struct Offscreen(std::cell::RefCell<Vec<Rc<slint::platform::software_renderer::MinimalSoftwareWindow>>>);
+
+impl slint::platform::Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.0.borrow_mut().push(window.clone());
+        Ok(window)
     }
-    let folder = std::path::PathBuf::from(args.first().ok_or_else(|| slint::PlatformError::Other("--snapshot needs a folder".into()))?);
-    let _ = std::fs::create_dir_all(&folder);
-    let platform = Rc::new(Offscreen(Default::default()));
+}
+
+fn offscreen() -> Result<Rc<Offscreen>, slint::PlatformError> {
     struct Shared(Rc<Offscreen>);
     impl slint::platform::Platform for Shared {
         fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
             self.0.create_window_adapter()
         }
     }
+    let platform = Rc::new(Offscreen(Default::default()));
     slint::platform::set_platform(Box::new(Shared(platform.clone()))).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    Ok(platform)
+}
+
+/// Lets animations settle, then draws the window at this size.
+fn draw(window: &slint::platform::software_renderer::MinimalSoftwareWindow, width: u32, height: u32) -> image::RgbImage {
+    window.set_size(slint::PhysicalSize::new(width, height));
+    for _ in 0..40 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    window.request_redraw();
+    let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+    window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); });
+    image::RgbImage::from_raw(width, height, pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect()).expect("buffer size")
+}
+
+fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
+    use slint::platform::software_renderer::MinimalSoftwareWindow;
+    let folder = std::path::PathBuf::from(args.first().ok_or_else(|| slint::PlatformError::Other("--snapshot needs a folder".into()))?);
+    let _ = std::fs::create_dir_all(&folder);
+    let platform = offscreen()?;
     let ui = AppWindow::new()?;
     let toast = Toast::new()?;
     let (window, toast_window) = { let w = platform.0.borrow(); (w[0].clone(), w[1].clone()) };
@@ -1136,20 +1162,10 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     toast.set_tone("saved".into());
 
     let save = |window: &MinimalSoftwareWindow, width: u32, height: u32, name: &str| {
-        window.set_size(slint::PhysicalSize::new(width, height));
-        // Let slide and hover animations settle before drawing.
-        for _ in 0..40 {
-            slint::platform::update_timers_and_animations();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        window.request_redraw();
-        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
-        window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); });
-        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         let path = folder.join(name);
-        match image::RgbImage::from_raw(width, height, bytes).map(|i| i.save_with_format(&path, image::ImageFormat::Jpeg)) {
-            Some(Ok(())) => println!("{}", path.display()),
-            other => eprintln!("Could not save {}: {other:?}", path.display()),
+        match draw(window, width, height).save_with_format(&path, image::ImageFormat::Jpeg) {
+            Ok(()) => println!("{}", path.display()),
+            Err(error) => eprintln!("Could not save {}: {error}", path.display()),
         }
     };
     let themes: Vec<(&str, String)> = std::iter::once(("classic", String::new()))
@@ -1830,82 +1846,90 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
     std::thread::spawn(move || {
         let probed = media::probe(&path, &ffprobe, None);
         let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if ui.get_page() != 3 || ui.get_editor_name().as_str() != name {
-                return; // another clip was opened, or the editor closed, meanwhile
+            if let Some(ui) = weak.upgrade() {
+                editor_opened(&ui, &a, path, &name, probed, ffmpeg);
             }
-            let info = match probed {
-                Ok(info) => info,
-                Err(error) => {
-                    ui.set_editor_status(format!("Could not open the clip: {error}").into());
-                    return;
-                }
-            };
-            let player = match clipnest::player::Player::new(ffmpeg, path.clone(), media::is_hdr(&info.video), 960) {
-                Ok(player) => player,
-                Err(error) => {
-                    ui.set_editor_status(format!("Could not start the preview: {error}").into());
-                    return;
-                }
-            };
-            ui.set_duration(info.duration as f32);
-            ui.set_trim_start(0.0);
-            ui.set_trim_end(info.duration as f32);
-            let tracks = editor::tracks(&info);
-            let size = |key: &str| info.video[key].as_f64().unwrap_or(0.0);
-            ui.set_source_aspect(if size("height") > 0.0 { (size("width") / size("height")) as f32 } else { 16.0 / 9.0 });
-            ui.set_clip_hdr(media::is_hdr(&info.video));
-            let data = config::data_dir();
-            let mut prefs = editor::read_prefs(&data);
-            editor::push_recent(&mut prefs, &path);
-            if let Err(error) = editor::write_prefs(&data, &prefs) {
-                eprintln!("Recent clips could not be saved: {error}");
-            }
-            show_recent(&ui);
-            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None, mutes: Default::default(), custom_crop: None }));
-            show_crop(&ui);
-            let preview = ui.as_weak();
-            PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(15), move || {
-                let Some(ui) = preview.upgrade() else { return };
-                // While playing, playback's frames and clock drive the preview and the playhead.
-                let played = EDITOR.with(|e| {
-                    let mut editor = e.borrow_mut();
-                    let editor = editor.as_mut()?;
-                    let playback = editor.playback.as_ref()?;
-                    let (frame, position, done) = (playback.take_frame(), playback.position(), playback.finished());
-                    if done {
-                        editor.playback = None;
-                    }
-                    Some((frame, position, done))
-                });
-                if let Some((frame, position, done)) = played {
-                    if let Some(frame) = frame {
-                        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
-                        ui.set_preview(slint::Image::from_rgba8(buffer));
-                    }
-                    ui.set_playhead(position as f32);
-                    ui.set_playhead_text(editor::timecode(position).into());
-                    if done {
-                        ui.set_playing(false);
-                    }
-                    return;
-                }
-                let frame = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| e.player.poll()));
-                match frame {
-                    Some(Ok(frame)) => {
-                        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
-                        ui.set_preview(slint::Image::from_rgba8(buffer));
-                    }
-                    Some(Err(error)) => eprintln!("Preview frame failed: {error}"),
-                    None => {}
-                }
-            }));
-            ui.set_editor_loaded(true);
-            show_tracks(&ui);
-            seek(&ui, 0.0);
-            show_export(&ui, &a);
         });
     });
+}
+
+/// The probed clip goes into the editor: preview, tracks, filters and the recent list. Split from open_editor so the
+/// headless UI check can open a clip without an event loop.
+fn editor_opened(ui: &AppWindow, a: &Arc<App>, path: std::path::PathBuf, name: &str, probed: Result<media::Info, String>,
+                 ffmpeg: std::path::PathBuf) {
+    if ui.get_page() != 3 || ui.get_editor_name().as_str() != name {
+        return; // another clip was opened, or the editor closed, meanwhile
+    }
+    let info = match probed {
+        Ok(info) => info,
+        Err(error) => {
+            ui.set_editor_status(format!("Could not open the clip: {error}").into());
+            return;
+        }
+    };
+    let player = match clipnest::player::Player::new(ffmpeg, path.clone(), media::is_hdr(&info.video), 960) {
+        Ok(player) => player,
+        Err(error) => {
+            ui.set_editor_status(format!("Could not start the preview: {error}").into());
+            return;
+        }
+    };
+    ui.set_duration(info.duration as f32);
+    ui.set_trim_start(0.0);
+    ui.set_trim_end(info.duration as f32);
+    let tracks = editor::tracks(&info);
+    let size = |key: &str| info.video[key].as_f64().unwrap_or(0.0);
+    ui.set_source_aspect(if size("height") > 0.0 { (size("width") / size("height")) as f32 } else { 16.0 / 9.0 });
+    ui.set_clip_hdr(media::is_hdr(&info.video));
+    let data = config::data_dir();
+    let mut prefs = editor::read_prefs(&data);
+    editor::push_recent(&mut prefs, &path);
+    if let Err(error) = editor::write_prefs(&data, &prefs) {
+        eprintln!("Recent clips could not be saved: {error}");
+    }
+    show_recent(&ui);
+    EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None, mutes: Default::default(), custom_crop: None }));
+    show_crop(&ui);
+    let preview = ui.as_weak();
+    PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(15), move || {
+        let Some(ui) = preview.upgrade() else { return };
+        // While playing, playback's frames and clock drive the preview and the playhead.
+        let played = EDITOR.with(|e| {
+            let mut editor = e.borrow_mut();
+            let editor = editor.as_mut()?;
+            let playback = editor.playback.as_ref()?;
+            let (frame, position, done) = (playback.take_frame(), playback.position(), playback.finished());
+            if done {
+                editor.playback = None;
+            }
+            Some((frame, position, done))
+        });
+        if let Some((frame, position, done)) = played {
+            if let Some(frame) = frame {
+                let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
+                ui.set_preview(slint::Image::from_rgba8(buffer));
+            }
+            ui.set_playhead(position as f32);
+            ui.set_playhead_text(editor::timecode(position).into());
+            if done {
+                ui.set_playing(false);
+            }
+            return;
+        }
+        let frame = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| e.player.poll()));
+        match frame {
+            Some(Ok(frame)) => {
+                let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
+                ui.set_preview(slint::Image::from_rgba8(buffer));
+            }
+            Some(Err(error)) => eprintln!("Preview frame failed: {error}"),
+            None => {}
+        }
+    }));
+    ui.set_editor_loaded(true);
+    show_tracks(&ui);
+    seek(&ui, 0.0);
+    show_export(&ui, &a);
 }
 
 fn seek(ui: &AppWindow, time: f64) {
@@ -2084,4 +2108,124 @@ fn run_export(ui: &AppWindow, app: &Arc<App>, edit: media::Edit, info: media::In
             }
         });
     }).expect("export thread");
+}
+
+
+/// `clipnest --ui-check`: drives the editor without a screen. The software renderer draws it, synthetic mouse and
+/// key events act on it, and a generated HDR test clip is opened, all in a throwaway data folder. No engine, recorder
+/// or user data is involved, so it is safe while the user records. Prints PASS/FAIL per check; exits 1 on a failure.
+fn ui_check() -> Result<(), slint::PlatformError> {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let ffmpeg_folder = media::chosen_folder(&config::data_dir());
+    let Ok((ffmpeg, ffprobe)) = media::tools_path(&ffmpeg_folder) else {
+        println!("SKIP: FFmpeg was not found");
+        return Ok(());
+    };
+    let data = std::env::temp_dir().join(format!("clipnest-ui-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::create_dir_all(&data);
+    std::env::set_var("CLIPNEST_DATA", &data); // every read and write below stays in the throwaway folder
+    let _ = std::fs::write(data.join("editor.json"), serde_json::json!({"ffmpeg_folder": ffmpeg_folder}).to_string());
+    let clip = data.join("Test_2026-12-20_10-00-00_1.mkv");
+    let args: Vec<String> = [ffmpeg.display().to_string().as_str(), "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=4",
+        "-f", "lavfi", "-i", "sine=d=4", "-vf", "setparams=color_trc=smpte2084:color_primaries=bt2020:colorspace=bt2020nc",
+        "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest"]
+        .iter().map(|s| s.to_string()).chain([clip.display().to_string()]).collect();
+    match clipnest::process::run(&args, Duration::from_secs(60), None) {
+        Ok(output) if output.code == 0 => {}
+        _ => {
+            println!("FAIL: could not make the test clip");
+            std::process::exit(1);
+        }
+    }
+
+    let platform = offscreen()?;
+    let ui = AppWindow::new()?;
+    let _toast = Toast::new()?;
+    let window = platform.0.borrow()[0].clone();
+    CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());
+    let mut settings = config::defaults();
+    settings.insert("output".into(), data.display().to_string().into());
+    let app = Arc::new(App { settings: Mutex::new(settings), devices: Mutex::default(), commands: channel().0,
+                             hotkeys: Mutex::new(Hotkeys::new(Arc::new(|_| {}), Arc::new(|_| {}))), events: channel().0 });
+    wire_editor(&ui, &app);
+    draw(&window, 1120, 720);
+    open_editor(&ui, &app, clip.clone());
+    let name = clip.file_name().unwrap().to_string_lossy().into_owned();
+    editor_opened(&ui, &app, clip.clone(), &name, media::probe(&clip, &ffprobe, None), ffmpeg);
+    draw(&window, 1120, 720);
+
+    let mut failed = 0;
+    let mut check = |what: &str, ok: bool, detail: String| {
+        println!("{} {what}{}", if ok { "PASS" } else { "FAIL" }, if detail.is_empty() { String::new() } else { format!(" ({detail})") });
+        failed += usize::from(!ok);
+    };
+    let settle = || for _ in 0..10 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    check("the clip opens in the editor", ui.get_editor_loaded() && ui.get_page() == 3, ui.get_editor_status().to_string());
+    check("an HDR clip offers the HDR choice", ui.get_clip_hdr(), String::new());
+
+    // Drag a box on the picture (it fills the left of the editor at this size).
+    let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(330.0, 140.0) });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(330.0, 140.0), button: PointerEventButton::Left });
+    for step in 1..=10 {
+        let f = step as f32 / 10.0;
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(330.0 + 300.0 * f, 140.0 + 140.0 * f) });
+        settle();
+    }
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(630.0, 280.0), button: PointerEventButton::Left });
+    settle();
+    let custom = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| e.custom_crop));
+    check("dragging on the picture sets a Custom crop", ui.get_crop_index() == CUSTOM_CROP && custom.is_some(),
+          format!("crop {:?}, box {:.2},{:.2} {:.2}x{:.2}", custom, ui.get_crop_x(), ui.get_crop_y(), ui.get_crop_w(), ui.get_crop_h()));
+    let exported = current_edit(&ui, &app).and_then(|(edit, _, _)| edit.crop);
+    check("the export uses the dragged crop", exported.is_some() && exported == custom, format!("{exported:?}"));
+
+    // Arrow keys step whole frames from the frame on screen.
+    let key = |k: Key| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        settle();
+    };
+    let frame = || (ui.get_playhead() as f64 * 30.0).round() as i64;
+    let before = frame();
+    for _ in 0..3 {
+        key(Key::RightArrow);
+    }
+    let after_right = frame();
+    key(Key::LeftArrow);
+    let after_left = frame();
+    check("Right arrow steps one frame forward", after_right == before + 3, format!("frame {before} -> {after_right}"));
+    check("Left arrow steps one frame back", after_left == after_right - 1, format!("frame {after_right} -> {after_left}"));
+    for _ in 0..10 {
+        key(Key::LeftArrow);
+    }
+    check("the first frame is the end of the road", frame() == 0, format!("frame {}", frame()));
+
+    // The HDR choice and upscaling reach the export.
+    ui.set_export_encoder_index(export_encoders().iter().position(|e| *e == "CPU H.264").unwrap_or(0) as i32);
+    let sdr = current_edit(&ui, &app).map(|(edit, _, _)| edit.sdr);
+    ui.set_hdr_index(1);
+    ui.set_upscale(true);
+    let kept = current_edit(&ui, &app).map(|(edit, _, _)| (edit.sdr, edit.upscale));
+    check("HDR clips export an SDR copy by default", sdr == Some(true), format!("{sdr:?}"));
+    check("Keep HDR and upscaling reach the export", kept == Some((false, true)), format!("{kept:?}"));
+
+    let normal = data.join("editor-720.jpg");
+    if draw(&window, 1120, 720).save_with_format(&normal, image::ImageFormat::Jpeg).is_ok() {
+        println!("Editor drawn at {}", normal.display());
+    }
+    // Tall enough that the whole right column shows, HDR choice included.
+    let tall = data.join("editor-tall.jpg");
+    if draw(&window, 1120, 1500).save_with_format(&tall, image::ImageFormat::Jpeg).is_ok() {
+        println!("Editor drawn at {}", tall.display());
+    }
+    if failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
 }
