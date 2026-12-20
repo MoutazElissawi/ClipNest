@@ -254,7 +254,7 @@ fn apply_filter(ui: &AppWindow) {
         let rows: Vec<ClipRow> = shown.iter().map(|c| ClipRow {
             name: c.name.clone().into(), folder: c.folder.clone().into(),
             date: chrono::DateTime::<chrono::Local>::from(c.modified).format("%d %b %Y %H:%M").to_string().into(),
-            size: size_text(c.size).into(), path: c.path.display().to_string().into(), thumb: slint::Image::default() }).collect();
+            size: size_text(c.size).into(), path: c.path.display().to_string().into(), thumb: slint::Image::default(), favorite: c.favorite }).collect();
         let note = format!("{} of {} clips{}", rows.len(), clips.len(), if *truncated { ", newest 10,000 scanned" } else { "" });
         let paths: Vec<std::path::PathBuf> = shown.iter().take(THUMBNAILS).map(|c| c.path.clone()).collect();
         CLIPS.with(|model| model.set_vec(rows));
@@ -263,6 +263,84 @@ fn apply_filter(ui: &AppWindow) {
         let generation = REFRESH.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         std::thread::spawn(move || load_thumbnails(paths, generation));
     });
+}
+
+/// Flips a clip's favourite in the shared database and in place, so the list keeps its thumbnails.
+fn toggle_favourite(ui: &AppWindow, path: &std::path::Path) {
+    let favorite = ALL_CLIPS.with(|all| all.borrow().0.iter().find(|c| c.path == path).map(|c| !c.favorite));
+    let Some(favorite) = favorite else { return };
+    if let Err(error) = library::Annotations::new(config::data_dir().join("clips.sqlite3")).set(path, None, Some(favorite)) {
+        eprintln!("Could not save favourite for {}: {error}", path.display());
+        return;
+    }
+    ALL_CLIPS.with(|all| all.borrow_mut().0.iter_mut().filter(|c| c.path == path).for_each(|c| c.favorite = favorite));
+    if ui.get_favourites_only() {
+        apply_filter(ui);
+        return;
+    }
+    let key = SharedString::from(path.display().to_string());
+    CLIPS.with(|clips| {
+        use slint::Model;
+        if let Some(row) = (0..clips.row_count()).find(|&i| clips.row_data(i).is_some_and(|c| c.path == key)) {
+            let mut clip = clips.row_data(row).unwrap();
+            clip.favorite = favorite;
+            clips.set_row_data(row, clip);
+        }
+    });
+}
+
+/// Undo window for a delete. The file only goes to the Recycle Bin when it ends, or when another delete starts.
+const UNDO_SECONDS: u64 = 6;
+
+thread_local! {
+    static PENDING: std::cell::RefCell<Option<std::path::PathBuf>> = std::cell::RefCell::new(None);
+    static PENDING_TIMER: Timer = Timer::default();
+}
+
+fn delete_later(ui: &AppWindow, toast: slint::Weak<Toast>, path: std::path::PathBuf) {
+    if let Some(previous) = PENDING.with(|p| p.borrow_mut().take()) {
+        recycle_in_background(previous, toast.clone());
+    }
+    ALL_CLIPS.with(|all| all.borrow_mut().0.retain(|c| c.path != path));
+    apply_filter(ui);
+    ui.set_pending_delete(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
+    PENDING.with(|p| *p.borrow_mut() = Some(path));
+    let weak = ui.as_weak();
+    PENDING_TIMER.with(|timer| timer.start(TimerMode::SingleShot, Duration::from_secs(UNDO_SECONDS), move || {
+        if let Some(path) = PENDING.with(|p| p.borrow_mut().take()) {
+            recycle_in_background(path, toast.clone());
+        }
+        if let Some(ui) = weak.upgrade() {
+            ui.set_pending_delete("".into());
+        }
+    }));
+}
+
+fn recycle_in_background(path: std::path::PathBuf, toast: slint::Weak<Toast>) {
+    std::thread::spawn(move || {
+        if let Err(error) = recycle(&path) {
+            eprintln!("Could not move {} to the Recycle Bin: {error}", path.display());
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(toast) = toast.upgrade() {
+                    show_toast(&toast, "Clip not deleted", &format!("{name} is open in another app. Close it and try again."), "error", 6, &Timer::default());
+                }
+            });
+        }
+    });
+}
+
+/// Moves one file to the Recycle Bin with no prompts.
+fn recycle(path: &std::path::Path) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+    let mut from = wide(&path.display().to_string());
+    from.push(0); // the list ends with a second NUL
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 || op.fAnyOperationsAborted != 0 { Err(format!("error {code}")) } else { Ok(()) }
 }
 
 thread_local! {
@@ -406,6 +484,25 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         ui.on_show_in_folder(|path| {
             let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.as_str())).spawn();
+        });
+        let weak = ui.as_weak();
+        ui.on_toggle_favourite(move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            toggle_favourite(&ui, std::path::Path::new(path.as_str()));
+        });
+        let weak = ui.as_weak();
+        let toast_weak = toast.as_weak();
+        ui.on_delete_clip(move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            delete_later(&ui, toast_weak.clone(), std::path::PathBuf::from(path.as_str()));
+        });
+        let weak = ui.as_weak();
+        let a = app.clone();
+        ui.on_undo_delete(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            PENDING.with(|p| p.borrow_mut().take());
+            ui.set_pending_delete("".into());
+            refresh_clips(weak.clone(), text(&a.settings.lock().unwrap(), "output"));
         });
         let weak = ui.as_weak();
         let a = app.clone();

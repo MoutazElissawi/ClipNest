@@ -204,6 +204,7 @@ export component AppWindow inherits Window {
     in-out property <bool> notifications-enabled;
     in-out property <int> corner-index;
     in-out property <string> notification-seconds;
+    in property <string> pending-delete;
 
     callback start-engine();
     callback toggle-replay();
@@ -216,6 +217,7 @@ export component AppWindow inherits Window {
     callback show-in-folder(string);
     callback toggle-favourite(string);
     callback delete-clip(string);
+    callback undo-delete();
     callback apply-settings();
 
     HorizontalLayout {
@@ -327,6 +329,11 @@ export component AppWindow inherits Window {
                     ComboBox { width: 240px; model: root.games; current-index <=> root.game-index; selected => { root.filter-clips(); } }
                     LineEdit { placeholder-text: "Search names, dates and tags"; text <=> root.query; edited => { root.filter-clips(); } }
                     CheckBox { text: "Favourites only"; checked <=> root.favourites-only; toggled => { root.filter-clips(); } }
+                }
+                if root.pending-delete != "": HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "Deleted " + root.pending-delete; color: #ffffff; vertical-alignment: center; }
+                    ActionButton { text: "Undo"; width: 100px; height: 32px; clicked => { root.undo-delete(); } }
                 }
                 Card {
                     ListView {

@@ -48,3 +48,5 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 2. Real-OBS checks when the user is not playing: host Initialize/replay/save/shutdown in a throwaway LOCALAPPDATA,
    then the engine end to end.
 3. Phase 5 editor playback (needs a player: libmpv or ffmpeg-decoded frames into Slint images).
+
+- 2026-12-20 (Claude): Clips favourite toggle (in place, keeps thumbnails) and delete with a 6 s Undo bar; the file goes to the Recycle Bin (SHFileOperationW) when the window ends. Built and unit tests pass; not run in the live app yet (would start OBS).
