@@ -1,0 +1,50 @@
+# ClipNest Rust rewrite: progress
+
+Started 2026-12-19 18:55. Estimate at start: 36-59 h of work for full parity, a usable first build after 12-18 h.
+UI toolkit: Slint (user's choice). The Python app stays the shipping version until this matches it.
+
+## Rules while the user is playing (they record with the installed ClipNest)
+- Build with `cargo` at Idle priority and `-j 2`, from PowerShell:
+  `$p = Start-Process cargo.exe -ArgumentList 'test','-j','2' -WorkingDirectory <here> -RedirectStandardOutput build-out.log -RedirectStandardError build-err.log -PassThru -NoNewWindow; $p.PriorityClass='Idle'; $p.WaitForExit()`
+- Never run anything that loads OBS or starts a real recorder (GPU encoder contention with their live recording).
+- Never touch the installed ClipNest, its `clipnest-host.exe`, or the user's settings/clips. Tests use temp folders.
+- No computer-use screen control (user rule): verify through logs and tests.
+
+## Phases
+| # | Phase | Estimate | Status (2026-12-19 19:37) |
+|---|---|---|---|
+| 1 | Rust setup, OBS bindings, recorder host | 3-5 h | Code done, unit-tested. Not yet run against real OBS. |
+| 2 | Recorder engine: replay, saves/journal, hotkeys, catalogue, recovery, system events | 8-12 h | Code done, unit-tested. Not yet run against real OBS. |
+| 3 | Clip tools: export, combine, probe, thumbnails, library, tags | 2-4 h | Code done, unit-tested; export args verified identical to Python. |
+| 4 | Slint UI: Capture, Clips/gallery, Settings, tray, notifications, themes | 12-20 h | Builds (20:00): `ui/app.slint` + `bin/clipnest.rs` with Capture, Clips list (thumbnails shared with DATA/thumbnails, game filter, search, favourites-only from clips.sqlite3), Settings (capture target, display/window/mic/desktop pickers from the recorder's device lists, replay mode, encoder, fps, bitrate, shortcuts, startup options), tray menu, toasts, hotkeys, PTT, system events, autostart (installed copy only), single-instance guard, CLIPNEST_DATA test folder. Never launched yet (user playing). Missing: notification/appearance settings + toast corner, Dial theme, tag editing/favourite toggle/combine/delete-with-undo UI, first-run setup, error dialogs. |
+| 5 | Editor with video playback and trimming | 6-10 h | Not started |
+| 6 | Port the Python tests' behaviour, installer, release | 5-8 h | 54 Rust tests so far |
+
+## Module map (src/)
+- `obs.rs` libobs bindings (dynamic load of obs.dll 32.2.2). `tasks.rs` OBS UI-task thread.
+- `host.rs` + `bin/clipnest-host.rs`: the recorder process, same JSON-lines protocol as `native_host.py`.
+- `client.rs`: starts the host as `engine/bin/64bit/clipnest3-host.exe` (NOT clipnest-host.exe: that is the Python
+  app's, and it is running), pipes, timeouts, shutdown deadline. `copy_if_changed` keeps mtime.
+- `engine/` (mod, sources, focus): port of engine.py. `Engine::new(settings, Paths, Sender<Event>) -> (Engine, Sender<Command>)`,
+  then `engine.run()` on its own thread. Client events are queued and drained after each call.
+- `replay.rs` continuous replay segments (own Matroska reader, ffprobe fallback, 2 GB recovery budget).
+- `catalog.rs` game naming/archiving (`ArchiveError::{Refused, Io}`; Io retries 10x in the engine).
+- `fullscreen.rs` windows/monitors/game-layer rules. `hotkeys.rs` own message-loop thread + modifier watch + PTT.
+- `audio.rs` IMMDeviceEnumerator via vtables: default recording device (AirPods fix) and endpoint signature.
+- `system_events.rs` hidden window thread: sleep/lock/display/stall/audio-change -> engine Commands (`Lifecycle` is testable).
+- `config.rs` validate, defaults, `load_settings` (repair + migrations), `atomic_json`, encoder settings, track layout.
+- `media.rs` probe, ranges, `export_args` (identical to Python), `run_ffmpeg`, `export_clip`, estimates, ETA.
+- `join.rs` combine + thumbnails (sha256 cache key) + waveform. `library.rs` scan, tags/favourites in DATA/clips.sqlite3
+  (`clip_key` verified identical to Python on a real clip, so the user's 24 annotated clips carry over), storage, exports list.
+- `process.rs` child processes with timeout/cancel, no console window.
+
+## Findings to tell the user
+- Python bug: `library_filter` builds clip keys from scandir stats, whose st_ino is always 0 on Windows, so the full-library
+  search by tag/favourite cannot match stored annotations (stored keys use os.stat's file index). Rust uses one key everywhere.
+
+## Next
+1. Phase 4: `src/bin/clipnest.rs` app with Slint: window, tray (tray-icon crate), toast notifications, engine thread,
+   hotkeys, system events, autostart. Design decision pending: current Classic/Dial look vs one of the 2026-12-15 concepts.
+2. Real-OBS checks when the user is not playing: host Initialize/replay/save/shutdown in a throwaway LOCALAPPDATA,
+   then the engine end to end.
+3. Phase 5 editor playback (needs a player: libmpv or ffmpeg-decoded frames into Slint images).

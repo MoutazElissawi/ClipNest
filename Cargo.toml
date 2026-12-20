@@ -1,0 +1,40 @@
+[package]
+name = "clipnest"
+version = "3.0.0-alpha.1"
+edition = "2021"
+description = "ClipNest game clip recorder, Rust rewrite"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+libloading = "0.8"
+regex-lite = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+serde_json = { version = "1", features = ["preserve_order"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+slint = "1.19.1"
+tray-icon = "0.28.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[build-dependencies]
+slint-build = "1.19.1"

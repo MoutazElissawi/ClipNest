@@ -1,0 +1,21 @@
+//! ClipNest, Rust rewrite. The recorder host comes first; the Slint app follows.
+#![recursion_limit = "256"] // json! of the 49 default settings
+pub mod audio;
+pub mod autostart;
+pub mod catalog;
+pub mod client;
+pub mod config;
+pub mod engine;
+pub mod fullscreen;
+pub mod host;
+pub mod hotkeys;
+pub mod join;
+pub mod library;
+pub mod media;
+pub mod obs;
+pub mod process;
+pub mod replay;
+pub mod system_events;
+pub mod tasks;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

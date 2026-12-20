@@ -1,0 +1,17 @@
+# Open work
+
+Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (see AGENTS.md). `[x]` = done.
+
+## Claude: UI (phase 4 and editor UI)
+- [ ] Wire the new Clips buttons in `ui/app.slint` (favourite toggle, delete) in `src/bin/clipnest.rs`; delete moves to the Recycle Bin with an "Undo" toast.
+- [ ] Wire the notification settings (show, corner, seconds) and position toasts by corner.
+- [ ] Appearance settings and the Dial theme.
+- [ ] Tag editing and Combine in the Clips page.
+- [ ] First-run setup and error dialogs.
+- [ ] Editor UI (phase 5): timeline, trim handles, per-track audio, export presets. Uses Codex's player module.
+
+## Codex: engine, clip tools, tests, packaging
+- [ ] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.
+- [ ] Port the Python tests' behaviour (phase 6): go through `ClipNest\tests`, add Rust tests for behaviour not yet covered.
+- [ ] Real-OBS check script (example or ignored test) for host Initialize/replay/save/shutdown in a throwaway data folder. Run only when the user says they are not playing.
+- [ ] Installer for the Rust build in `packaging/` (Inno Setup, like the Python one), installing beside or replacing ClipNest 2.4.3 only after the user approves.
