@@ -38,6 +38,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   (`clip_key` verified identical to Python on a real clip, so the user's 24 annotated clips carry over), storage, exports list.
 - `process.rs` child processes with timeout/cancel, no console window.
 - `player.rs` editor preview worker for polling the latest requested frame. It scales and optionally tone maps in FFmpeg.
+- `packaging/` builds the side-by-side Inno Setup preview with a private OBS runtime. Installation awaits user approval.
 
 ## Findings to tell the user
 - Python bug: `library_filter` builds clip keys from scandir stats, whose st_ino is always 0 on Windows, so the full-library

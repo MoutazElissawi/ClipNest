@@ -17,12 +17,28 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-/// The OBS runtime the installer unpacked; shared with the installed app even when CLIPNEST_DATA is set.
+/// The preview uses a private packaged runtime. Development builds default to
+/// the engine under local app data.
 pub fn engine_dir() -> PathBuf {
+    if let Some(engine) = std::env::current_exe().ok().as_deref().and_then(packaged_engine_dir) {
+        return engine;
+    }
     match std::env::var_os("LOCALAPPDATA") {
         Some(base) => PathBuf::from(base).join("ClipNest").join("engine"),
         None => data_dir().join("engine"),
     }
+}
+
+fn packaged_engine_dir(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?;
+    let parent = exe.parent()?;
+    if name.eq_ignore_ascii_case("ClipNest3.exe") {
+        return Some(parent.join("engine"));
+    }
+    if name.eq_ignore_ascii_case(crate::client::HOST_NAME) && parent.ends_with("bin/64bit") {
+        return parent.parent()?.parent().map(Path::to_path_buf);
+    }
+    None
 }
 
 pub const ENCODERS: [(&str, &str); 6] = [
@@ -395,6 +411,16 @@ pub fn video_encoder_settings(s: &Settings) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_gui_and_staged_host_use_the_same_private_engine() {
+        let install = Path::new(r"C:\Test\Rust ClipNest");
+        let engine = install.join("engine");
+        assert_eq!(packaged_engine_dir(&install.join("ClipNest3.exe")).as_ref(), Some(&engine));
+        let host = engine.join("bin/64bit").join(crate::client::HOST_NAME);
+        assert_eq!(packaged_engine_dir(&host).as_ref(), Some(&engine));
+        assert!(packaged_engine_dir(Path::new(r"C:\Source\target\debug\clipnest.exe")).is_none());
+    }
 
     fn base() -> Settings {
         json!({"replay_seconds": 90, "encoder": "NVIDIA AV1", "width": 1920, "height": 1080,
