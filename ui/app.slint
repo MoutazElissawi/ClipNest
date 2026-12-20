@@ -533,10 +533,10 @@ export component AppWindow inherits Window {
     // Filters: crop choice and its box as fractions of the frame; colours as 0-200 sliders (100 = unchanged).
     in-out property <int> crop-index;
     in property <float> source-aspect: 1.7778;
-    in property <float> crop-x;
-    in property <float> crop-y;
-    in property <float> crop-w;
-    in property <float> crop-h;
+    in-out property <float> crop-x;
+    in-out property <float> crop-y;
+    in-out property <float> crop-w;
+    in-out property <float> crop-h;
     in-out property <int> brightness: 100;
     in-out property <int> contrast: 100;
     in-out property <int> saturation: 100;
@@ -547,6 +547,12 @@ export component AppWindow inherits Window {
     in-out property <float> wave-sel-a: -1;
     in-out property <float> wave-sel-b: -1;
     in property <string> mute-text;
+    in property <[string]> recent-names;
+    in-out property <int> recent-index;
+    in-out property <bool> remix;
+    in-out property <bool> upscale;
+    in property <bool> clip-hdr;
+    in-out property <int> hdr-index;
 
     callback start-engine();
     callback toggle-replay();
@@ -590,6 +596,10 @@ export component AppWindow inherits Window {
     callback clear-mutes();
     callback choose-export-folder();
     callback preview-export();
+    callback open-recent(int);
+    callback remix-changed();
+    callback step-frame(int);
+    callback crop-dragged(float, float, float, float);
     callback apply-settings();
     callback load-theme();
     callback reload-theme();
@@ -913,7 +923,14 @@ export component AppWindow inherits Window {
                 }
             }
 
-            if root.page == 3: VerticalLayout {
+            if root.page == 3: editor-keys := FocusScope {
+              init => { self.focus(); }
+              key-pressed(event) => {
+                  if (event.text == Key.LeftArrow) { root.step-frame(-1); return accept; }
+                  if (event.text == Key.RightArrow) { root.step-frame(1); return accept; }
+                  reject
+              }
+              VerticalLayout {
                 spacing: 12px;
                 HorizontalLayout {
                     spacing: 12px;
@@ -922,6 +939,7 @@ export component AppWindow inherits Window {
                         Text { text: "Editor"; color: Palette.bright; font-size: 24px; font-weight: 700; }
                         Text { text: root.editor-name; color: Palette.muted; overflow: elide; }
                     }
+                    ComboBox { width: 240px; model: root.recent-names; current-index <=> root.recent-index; enabled: !root.exporting; selected => { root.open-recent(self.current-index); } }
                     ActionButton { text: "Back to clips"; min-width: 140px; horizontal-stretch: 0; enabled: !root.exporting; clicked => { root.close-editor(); } }
                 }
                 HorizontalLayout {
@@ -946,13 +964,42 @@ export component AppWindow inherits Window {
                                 border-color: Palette.accent;
                             }
                             if !root.editor-loaded: Text { text: root.editor-status; color: Palette.muted; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                            crop-drag := TouchArea {
+                                enabled: root.editor-loaded;
+                                mouse-cursor: crosshair;
+                                property <length> shown-w: min(self.width, self.height * root.source-aspect);
+                                property <length> shown-h: self.shown-w / root.source-aspect;
+                                property <float> start-x;
+                                property <float> start-y;
+                                function fx(x: length) -> float { return clamp((x - (self.width - self.shown-w) / 2) / self.shown-w, 0, 1); }
+                                function fy(y: length) -> float { return clamp((y - (self.height - self.shown-h) / 2) / self.shown-h, 0, 1); }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down) {
+                                        editor-keys.focus();
+                                        self.start-x = self.fx(self.mouse-x);
+                                        self.start-y = self.fy(self.mouse-y);
+                                    }
+                                    if (event.kind == PointerEventKind.up) {
+                                        root.crop-dragged(min(self.start-x, self.fx(self.mouse-x)), min(self.start-y, self.fy(self.mouse-y)),
+                                                          abs(self.fx(self.mouse-x) - self.start-x), abs(self.fy(self.mouse-y) - self.start-y));
+                                    }
+                                }
+                                moved => {
+                                    if (self.pressed) {
+                                        root.crop-x = min(self.start-x, self.fx(self.mouse-x));
+                                        root.crop-y = min(self.start-y, self.fy(self.mouse-y));
+                                        root.crop-w = abs(self.fx(self.mouse-x) - self.start-x);
+                                        root.crop-h = abs(self.fy(self.mouse-y) - self.start-y);
+                                    }
+                                }
+                            }
                         }
                         Timeline {
                             duration: root.duration;
                             playhead: root.playhead;
                             trim-start: root.trim-start;
                             trim-end: root.trim-end;
-                            scrub(t) => { root.scrub(t); }
+                            scrub(t) => { root.scrub(t); editor-keys.focus(); }
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -965,6 +1012,8 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             ActionButton { text: "-1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(-1); } }
                             ActionButton { text: "+1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(1); } }
+                            ActionButton { text: "-1 frame"; min-width: 76px; height: 32px; enabled: root.editor-loaded; clicked => { root.step-frame(-1); } }
+                            ActionButton { text: "+1 frame"; min-width: 76px; height: 32px; enabled: root.editor-loaded; clicked => { root.step-frame(1); } }
                             ActionButton { text: "Set start"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-start(); } }
                             ActionButton { text: "Set end"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-end(); } }
                             Rectangle { }
@@ -995,6 +1044,7 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     Text { text: "Audio tracks"; color: Palette.bright; font-weight: 600; }
                                     if root.tracks.length == 0: Text { text: root.editor-loaded ? "This clip has no audio." : "–"; color: Palette.muted; }
+                                    if root.tracks.length > 1: CheckBox { text: "Combine tracks into one"; checked <=> root.remix; toggled => { root.remix-changed(); } }
                                     for track[i] in root.tracks: HorizontalLayout {
                                         spacing: 6px;
                                         CheckBox { text: track.title; checked: track.include; width: 92px; toggled => { root.track-include(i, self.checked); } }
@@ -1010,7 +1060,7 @@ export component AppWindow inherits Window {
                                     padding: 16px;
                                     spacing: 8px;
                                     Text { text: "Filters"; color: Palette.bright; font-weight: 600; }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Crop"; color: Palette.muted; width: 80px; vertical-alignment: center; } ComboBox { model: ["Off", "16:9", "9:16", "1:1"]; current-index <=> root.crop-index; selected => { root.filters-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Crop"; color: Palette.muted; width: 80px; vertical-alignment: center; } ComboBox { model: ["Off", "16:9", "9:16", "1:1", "Custom (drag on the picture)"]; current-index <=> root.crop-index; selected => { root.filters-changed(); } } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Brightness"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.brightness; released(v) => { root.filters-changed(); } } Text { text: (root.brightness - 100) + ""; color: Palette.text; width: 36px; horizontal-alignment: right; } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Contrast"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.contrast; released(v) => { root.filters-changed(); } } Text { text: root.contrast + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Saturation"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.saturation; released(v) => { root.filters-changed(); } } Text { text: root.saturation + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
@@ -1035,6 +1085,8 @@ export component AppWindow inherits Window {
                                     HorizontalLayout { spacing: 8px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 90px; vertical-alignment: center; } LineEdit { text <=> root.export-bitrate; edited => { root.export-changed(); } } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Size"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.resolution-names; current-index <=> root.resolution-index; selected => { root.export-changed(); } } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Frame rate"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.fps-names; current-index <=> root.fps-index; selected => { root.export-changed(); } } }
+                                    CheckBox { text: "Allow upscaling smaller footage"; checked <=> root.upscale; toggled => { root.export-changed(); } }
+                                    if root.clip-hdr: HorizontalLayout { spacing: 8px; Text { text: "HDR"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["SDR copy for sharing", "Keep HDR (AV1 or HEVC)"]; current-index <=> root.hdr-index; selected => { root.export-changed(); } } }
                                     Text { text: root.export-estimate; color: Palette.muted; wrap: word-wrap; }
                                     Text { text: "Default folder: " + root.export-folder; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
                                     HorizontalLayout {
@@ -1054,6 +1106,7 @@ export component AppWindow inherits Window {
                 }
             }
 
+            }
             if root.page == 2: VerticalLayout {
                 spacing: 14px;
                 Text { text: "Settings"; color: Palette.bright; font-size: 24px; font-weight: 700; }

@@ -75,6 +75,56 @@ pub fn centred_crop((aw, ah): (i64, i64), (width, height): (i64, i64)) -> (i64, 
     ((width - w) / 2 / 2 * 2, (height - h) / 2 / 2 * 2, w, h)
 }
 
+/// The clip's frame rate from ffprobe, else 30.
+pub fn frame_rate(video: &Value) -> f64 {
+    crate::media::source_rate(video).and_then(|rate| {
+        let (num, den) = rate.split_once('/')?;
+        Some(num.parse::<f64>().ok()? / den.parse::<f64>().ok()?)
+    }).filter(|f| *f > 0.0).unwrap_or(30.0)
+}
+
+/// One frame back or forward from the frame at `time`, counted as Avidemux does from the frame on screen;
+/// never before the first frame or past the end.
+pub fn frame_step(time: f64, fps: f64, direction: i64, duration: f64) -> f64 {
+    let frame = (time * fps).round() as i64 + direction;
+    (frame.max(0) as f64 / fps).min(duration)
+}
+
+/// Rows to untick when combining into one track, as editor.remix_changed: the Mix already holds the other
+/// tracks, and with Game or app tracks, Desktop holds those too.
+pub fn remix_unticks(tracks: &[Track]) -> Vec<usize> {
+    if tracks.len() < 2 {
+        return Vec::new();
+    }
+    let doubled = crate::media::doubled_tracks(tracks.iter().map(|t| t.title.as_str()));
+    tracks.iter().enumerate().filter(|(_, t)| doubled.contains(&t.title.trim().to_lowercase())).map(|(i, _)| i).collect()
+}
+
+/// editor.json's recent clips: newest first, no repeats, ten at most.
+pub fn push_recent(prefs: &mut Map<String, Value>, path: &Path) {
+    let path = path.display().to_string();
+    let mut recent: Vec<Value> = vec![path.clone().into()];
+    recent.extend(prefs.get("recent").and_then(|r| r.as_array()).into_iter().flatten()
+        .filter(|p| p.as_str().is_some_and(|p| p != path)).take(9).cloned());
+    prefs.insert("recent".into(), Value::Array(recent));
+}
+
+pub fn recent(prefs: &Map<String, Value>) -> Vec<String> {
+    prefs.get("recent").and_then(|r| r.as_array()).into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).take(10).collect()
+}
+
+/// A box dragged over the picture, as fractions of the frame, in even source pixels; None when it is too small to mean a crop.
+pub fn dragged_crop((x, y, w, h): (f64, f64, f64, f64), (width, height): (i64, i64)) -> Option<(i64, i64, i64, i64)> {
+    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    let (w, h) = (w.clamp(0.0, 1.0 - x), h.clamp(0.0, 1.0 - y));
+    if w < 0.02 || h < 0.02 {
+        return None;
+    }
+    let even = |v: f64, size: i64| ((v * size as f64).round() as i64 / 2 * 2).min(size);
+    let (cw, ch) = (even(w, width).max(2), even(h, height).max(2));
+    Some((even(x, width).min(width - cw), even(y, height).min(height - ch), cw, ch))
+}
+
 /// Adds a muted range (either order), merged with any it touches, kept sorted.
 pub fn add_mute(ranges: &mut Vec<(f64, f64)>, a: f64, b: f64) {
     let (mut start, mut end) = (a.min(b), a.max(b));
@@ -194,6 +244,52 @@ mod tests {
         assert_eq!(centred_crop((9, 16), (1920, 1080)), (656, 0, 606, 1080));
         assert_eq!(centred_crop((1, 1), (1920, 1080)), (420, 0, 1080, 1080));
         assert_eq!(centred_crop((16, 9), (1080, 1920)), (0, 656, 1080, 606));
+    }
+
+    #[test]
+    fn frames_step_from_the_frame_on_screen() {
+        let video = json!({"avg_frame_rate": "60/1"});
+        assert_eq!(frame_rate(&video), 60.0);
+        assert_eq!(frame_rate(&json!({})), 30.0);
+        assert_eq!(frame_step(1.0, 60.0, 1, 10.0), 61.0 / 60.0);
+        assert_eq!(frame_step(1.004, 60.0, -1, 10.0), 59.0 / 60.0, "counted from the nearest frame");
+        assert_eq!(frame_step(0.0, 60.0, -1, 10.0), 0.0, "the first frame is the end of the road");
+        assert_eq!(frame_step(10.0, 60.0, 1, 10.0), 10.0);
+    }
+
+    #[test]
+    fn combining_unticks_tracks_the_mix_already_holds() {
+        let track = |title: &str| Track { index: 1, title: title.into(), include: true, gain: 1.0 };
+        let tracks = [track("Mix"), track("Desktop"), track("Microphone"), track("Discord")];
+        let mut expected: Vec<usize> = crate::media::doubled_tracks(["Mix", "Desktop", "Microphone", "Discord"]).iter()
+            .map(|d| tracks.iter().position(|t| t.title.to_lowercase() == *d).unwrap()).collect();
+        let mut unticked = remix_unticks(&tracks);
+        unticked.sort();
+        expected.sort();
+        assert_eq!(unticked, expected);
+        assert!(!unticked.is_empty(), "the Mix holds the other tracks");
+        assert!(remix_unticks(&tracks[..1]).is_empty());
+    }
+
+    #[test]
+    fn recent_clips_are_newest_first_without_repeats() {
+        let mut prefs = Map::new();
+        for n in 0..12 {
+            push_recent(&mut prefs, Path::new(&format!("C:/c{n}.mkv")));
+        }
+        push_recent(&mut prefs, Path::new("C:/c5.mkv"));
+        let list = recent(&prefs);
+        assert_eq!(list.len(), 10);
+        assert_eq!(list[0], "C:/c5.mkv");
+        assert_eq!(list[1], "C:/c11.mkv");
+        assert_eq!(list.iter().filter(|p| *p == "C:/c5.mkv").count(), 1);
+    }
+
+    #[test]
+    fn a_dragged_box_becomes_an_even_crop_inside_the_frame() {
+        assert_eq!(dragged_crop((0.25, 0.0, 0.5, 1.0), (1920, 1080)), Some((480, 0, 960, 1080)));
+        assert_eq!(dragged_crop((0.9, 0.9, 0.5, 0.5), (1920, 1080)), Some((1728, 972, 192, 108)), "clipped to the frame");
+        assert_eq!(dragged_crop((0.5, 0.5, 0.001, 0.4), (1920, 1080)), None, "a click is not a crop");
     }
 
     #[test]

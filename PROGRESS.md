@@ -84,3 +84,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   per-track "Mute" opens a waveform (join::waveform) to drag a selection and mute it, presets (quick + saved, save/delete),
   Export... (save dialog, replace asks, existing kept until done), Preview export (CPU temp file, default player),
   Default folder... (SHBrowseForFolderW, editor.json export_folder). Right column scrolls.
+- 2026-12-20 (Claude): last editor features. editor.rs: frame_rate, frame_step, remix_unticks (media::doubled_tracks),
+  push_recent/recent, dragged_crop (rounded even pixels; a test caught 1-0.9 truncating to 190 px); 20 editor tests.
+  UI: recent clips in the header, Combine tracks into one, Allow upscaling, HDR choice for HDR clips, -1/+1 frame and
+  Left/Right keys (FocusScope around the editor page), drag on the picture for a Custom crop.

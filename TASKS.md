@@ -15,8 +15,9 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [x] Editor extras: playback with sound, crop (16:9 / 9:16 / 1:1 centred, shown on the preview) and colour, muted
   parts per track on a waveform, saved presets shared with Python's editor.json, Preview export, default export folder,
   Export... with a save dialog that asks before replacing.
-- [ ] Editor, smaller Python features still missing: HDR export choice (SDR copy vs keep HDR), remix to one track,
-  upscale, a free-form crop drag, frame-step keys, recent clips.
+- [x] Editor, last Python features: HDR export choice (SDR copy / keep HDR, shown for HDR clips), combine tracks into one
+  (unticks what the Mix already holds, as Python), allow upscaling, free-form crop by dragging on the picture,
+  frame step (buttons and Left/Right keys), recent clips (editor.json "recent", shared with Python).
 
 ## Codex: engine, clip tools, tests, packaging
 - [x] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.

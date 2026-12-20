@@ -1123,6 +1123,9 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     ui.set_crop_h(1.0);
     ui.set_export_folder(r"D:\Clips\Exports".into());
     show_presets(&ui);
+    ui.set_clip_hdr(true);
+    ui.set_remix(true);
+    ui.set_recent_names(ModelRc::new(VecModel::from(vec![SharedString::from("Recent clips...")])));
     ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
     ui.set_export_encoder_index(6);
     ui.set_export_bitrate("20000".into());
@@ -1331,7 +1334,12 @@ struct EditorState {
     playback: Option<clipnest::playback::Playback>,
     /// Stream index -> muted (start, end) in clip seconds.
     mutes: std::collections::HashMap<i64, Vec<(f64, f64)>>,
+    /// A crop box dragged on the picture, in source pixels; used when the crop choice is Custom.
+    custom_crop: Option<(i64, i64, i64, i64)>,
 }
+
+/// The crop list's "Custom (drag on the picture)" entry, after editor::CROPS.
+const CUSTOM_CROP: i32 = editor::CROPS.len() as i32;
 
 thread_local! {
     static EDITOR: std::cell::RefCell<Option<EditorState>> = const { std::cell::RefCell::new(None) };
@@ -1601,6 +1609,61 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
     });
     let weak = ui.as_weak();
     let a = app.clone();
+    ui.on_open_recent(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let path = editor::recent(&editor::read_prefs(&config::data_dir())).into_iter().nth((index - 1).max(0) as usize).filter(|_| index > 0);
+        match path.map(std::path::PathBuf::from) {
+            Some(path) if path.is_file() => open_editor(&ui, &a, path),
+            Some(path) => {
+                ui.set_message(format!("{} is no longer there.", path.display()).into());
+                ui.set_message_error(true);
+                ui.set_recent_index(0);
+            }
+            None => {}
+        }
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_remix_changed(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_remix() {
+            EDITOR.with(|e| {
+                if let Some(editor) = e.borrow_mut().as_mut() {
+                    for row in editor::remix_unticks(&editor.tracks) {
+                        editor.tracks[row].include = false;
+                    }
+                }
+            });
+        }
+        show_tracks(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    ui.on_step_frame(move |direction| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(fps) = EDITOR.with(|e| e.borrow().as_ref().map(|e| editor::frame_rate(&e.info.video))) else { return };
+        seek(&ui, editor::frame_step(ui.get_playhead() as f64, fps, direction as i64, ui.get_duration() as f64));
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_crop_dragged(move |x, y, w, h| {
+        let Some(ui) = weak.upgrade() else { return };
+        let dragged = EDITOR.with(|e| {
+            let mut editor = e.borrow_mut();
+            let editor = editor.as_mut()?;
+            let size = (editor.info.video["width"].as_i64()?, editor.info.video["height"].as_i64()?);
+            let crop = editor::dragged_crop((x as f64, y as f64, w as f64, h as f64), size)?;
+            editor.custom_crop = Some(crop);
+            Some(())
+        });
+        if dragged.is_some() {
+            ui.set_crop_index(CUSTOM_CROP);
+        }
+        show_crop(&ui); // a click puts the earlier box back
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_edit_clip(move |path| {
         if let Some(ui) = weak.upgrade() {
             open_editor(&ui, &a, std::path::PathBuf::from(path.as_str()));
@@ -1744,7 +1807,12 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
     ui.set_contrast(100);
     ui.set_saturation(100);
     ui.set_wave_track(-1);
+    ui.set_remix(false);
+    ui.set_upscale(false);
+    ui.set_clip_hdr(false);
+    ui.set_hdr_index(0);
     show_presets(ui);
+    show_recent(ui);
     {
         let settings = app.settings.lock().unwrap();
         let encoder = text(&settings, "encoder");
@@ -1786,7 +1854,15 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
             let tracks = editor::tracks(&info);
             let size = |key: &str| info.video[key].as_f64().unwrap_or(0.0);
             ui.set_source_aspect(if size("height") > 0.0 { (size("width") / size("height")) as f32 } else { 16.0 / 9.0 });
-            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None, mutes: Default::default() }));
+            ui.set_clip_hdr(media::is_hdr(&info.video));
+            let data = config::data_dir();
+            let mut prefs = editor::read_prefs(&data);
+            editor::push_recent(&mut prefs, &path);
+            if let Err(error) = editor::write_prefs(&data, &prefs) {
+                eprintln!("Recent clips could not be saved: {error}");
+            }
+            show_recent(&ui);
+            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None, mutes: Default::default(), custom_crop: None }));
             show_crop(&ui);
             let preview = ui.as_weak();
             PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(15), move || {
@@ -1861,26 +1937,43 @@ fn current_edit(ui: &AppWindow, app: &Arc<App>) -> Option<(media::Edit, media::I
     let (start, end) = (ui.get_trim_start() as f64, ui.get_trim_end() as f64);
     EDITOR.with(|e| e.borrow().as_ref().map(|e| {
         let mut edit = editor::edit(start, end, encoder, bitrate, &e.tracks, resolution, fps);
-        edit.crop = crop_box(ui, &e.info);
+        edit.crop = crop_box(ui, e);
         edit.brightness = (ui.get_brightness() - 100) as f64 / 100.0;
         edit.contrast = ui.get_contrast() as f64 / 100.0;
         edit.saturation = ui.get_saturation() as f64 / 100.0;
         edit.mutes = e.mutes.iter().filter(|(_, m)| !m.is_empty()).map(|(k, m)| (*k, m.clone())).collect();
+        edit.remix = ui.get_remix();
+        // Copy keeps the original video, so upscaling only applies to an encode, as in the Python editor.
+        edit.upscale = ui.get_upscale() && encoder != media::COPY;
+        edit.sdr = ui.get_hdr_index() == 0;
         (edit, e.info.clone(), e.path.clone())
     }))
 }
 
 /// The chosen crop in source pixels, or None.
-fn crop_box(ui: &AppWindow, info: &media::Info) -> Option<(i64, i64, i64, i64)> {
+fn crop_box(ui: &AppWindow, editor: &EditorState) -> Option<(i64, i64, i64, i64)> {
+    if ui.get_crop_index() == CUSTOM_CROP {
+        return editor.custom_crop;
+    }
     let aspect = editor::CROPS.get(ui.get_crop_index().max(0) as usize).and_then(|(_, a)| *a)?;
-    let size = (info.video["width"].as_i64()?, info.video["height"].as_i64()?);
+    let size = (editor.info.video["width"].as_i64()?, editor.info.video["height"].as_i64()?);
     Some(editor::centred_crop(aspect, size))
+}
+
+/// The recent clips list in the editor's header.
+fn show_recent(ui: &AppWindow) {
+    let names: Vec<SharedString> = std::iter::once("Recent clips...".to_string())
+        .chain(editor::recent(&editor::read_prefs(&config::data_dir())).iter()
+            .map(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone())))
+        .map(SharedString::from).collect();
+    ui.set_recent_names(ModelRc::new(VecModel::from(names)));
+    ui.set_recent_index(0);
 }
 
 /// The crop box over the preview, as fractions of the frame.
 fn show_crop(ui: &AppWindow) {
     let shown = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| {
-        let (x, y, w, h) = crop_box(ui, &e.info)?;
+        let (x, y, w, h) = crop_box(ui, e)?;
         let (width, height) = (e.info.video["width"].as_f64()?, e.info.video["height"].as_f64()?);
         Some((x as f64 / width, y as f64 / height, w as f64 / width, h as f64 / height))
     }));
