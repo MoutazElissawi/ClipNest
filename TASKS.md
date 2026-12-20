@@ -10,7 +10,10 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [ ] Theme fonts other than the built-in Sora: Slint has no public runtime font loading in 1.19, so they fall back to the system font with a note.
 - [x] Tag editing and Combine in the Clips page.
 - [x] First-run setup and error dialogs. (Real download not yet run: `cargo test --lib runtime::tests::real_download -- --ignored` when the user is not playing.)
-- [ ] Editor UI (phase 5): timeline, trim handles, per-track audio, export presets. Uses Codex's player module.
+- [x] Editor UI (phase 5), first version: open from a clip's Edit button, scrub preview (player.rs), set start/end,
+  per-track include and gain, format/encoder/bitrate/size/fps, size estimate, export with progress and cancel.
+- [ ] Editor, still missing vs Python: playback with sound, crop and colour, muted ranges with waveform, saved presets,
+  "Preview export", choosing the export folder, replacing an existing export (today it always picks a new name).
 
 ## Codex: engine, clip tools, tests, packaging
 - [x] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.

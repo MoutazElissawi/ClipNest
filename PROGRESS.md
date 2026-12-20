@@ -69,3 +69,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   all ticked, like Python) and combines ("Combine N clips", one at a time, progress in the message line, result as a
   notification, new clip appears via Event::Saved). `join::combined_name` and `join::combine_clips` (port of
   join_dialog.py) are in join.rs with tests; one makes two 1 s clips with the user's FFmpeg and joins them by copy.
+- 2026-12-20 (Claude): editor, first version (page 3). `src/editor.rs` (tracks, Edit from choices, never-replacing export
+  name, timecode; 5 tests incl. a real 3 s -> 1 s CPU export). Clips rows get Edit; the page scrubs Codex's Player
+  (40 ms poll), sets start/end at the playhead, includes/gains tracks, picks format/encoder/size/fps, estimates size and
+  exports to library::export_folder on a thread (progress, cancel, notification, register_export).

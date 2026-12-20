@@ -15,6 +15,12 @@ export struct ClipRow {
     tags: string,
 }
 
+export struct TrackRow {
+    title: string,
+    include: bool,
+    gain: int,
+}
+
 // The Classic colours. Rust reads these at start-up as the built-in look and overwrites them for a theme.
 export global Palette {
     in-out property <color> ground: #161616;
@@ -264,6 +270,39 @@ component GainSlider inherits Rectangle {
     }
 }
 
+// The editor's timeline: click or drag to move the playhead; the kept range is lit.
+component Timeline inherits Rectangle {
+    in property <float> duration;
+    in property <float> playhead;
+    in property <float> trim-start;
+    in property <float> trim-end;
+    callback scrub(float);
+    height: 44px;
+    border-radius: 6px;
+    background: Palette.track;
+    property <float> span: max(0.001, root.duration);
+    Rectangle {
+        x: root.width * root.trim-start / root.span;
+        width: root.width * (root.trim-end - root.trim-start) / root.span;
+        background: Palette.accent.with-alpha(0.35);
+        border-width: 2px;
+        border-color: Palette.accent;
+        border-radius: 4px;
+    }
+    Rectangle {
+        x: root.width * root.playhead / root.span - 1px;
+        width: 2px;
+        background: Palette.bright;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { root.scrub(clamp(self.mouse-x / root.width, 0, 1) * root.span); }
+        }
+        moved => { if (self.pressed) { root.scrub(clamp(self.mouse-x / root.width, 0, 1) * root.span); } }
+    }
+}
+
 component DialCard inherits Rectangle {
     in property <string> heading;
     background: Palette.card;
@@ -413,6 +452,27 @@ export component AppWindow inherits Window {
     in-out property <string> tags-edit;
     in property <bool> combining;
 
+    // The editor (page 3).
+    in property <string> editor-name;
+    in property <bool> editor-loaded;
+    in property <image> preview;
+    in property <float> duration;
+    in property <float> playhead;
+    in property <float> trim-start;
+    in property <float> trim-end;
+    in property <string> playhead-text: "0:00.00";
+    in property <string> trim-text;
+    in property <[TrackRow]> tracks;
+    in property <[string]> export-encoders;
+    in-out property <int> export-encoder-index;
+    in-out property <int> export-format-index;
+    in-out property <int> resolution-index;
+    in-out property <int> fps-index;
+    in-out property <string> export-bitrate;
+    in property <string> export-estimate;
+    in property <bool> exporting;
+    in property <string> editor-status;
+
     callback start-engine();
     callback toggle-replay();
     callback save-replay();
@@ -432,6 +492,17 @@ export component AppWindow inherits Window {
     callback clear-selection();
     callback save-tags();
     callback combine-selected();
+    callback edit-clip(string);
+    callback close-editor();
+    callback scrub(float);
+    callback step(float);
+    callback set-start();
+    callback set-end();
+    callback track-include(int, bool);
+    callback track-gain(int, int);
+    callback export-changed();
+    callback export-clip();
+    callback cancel-export();
     callback apply-settings();
     callback load-theme();
     callback reload-theme();
@@ -713,7 +784,7 @@ export component AppWindow inherits Window {
                                 padding-right: 16px;
                                 padding-top: 8px;
                                 padding-bottom: 8px;
-                                spacing: 16px;
+                                spacing: 10px;
                                 CheckBox {
                                     width: 24px;
                                     checked: clip.selected;
@@ -739,7 +810,11 @@ export component AppWindow inherits Window {
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    ActionButton { text: "Show in folder"; min-width: 120px; height: 32px; clicked => { root.show-in-folder(clip.path); } }
+                                    ActionButton { text: "Edit"; primary: true; min-width: 70px; height: 32px; clicked => { root.edit-clip(clip.path); } }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    ActionButton { text: "Folder"; min-width: 80px; height: 32px; clicked => { root.show-in-folder(clip.path); } }
                                 }
                                 VerticalLayout {
                                     alignment: center;
@@ -747,6 +822,89 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if root.page == 3: VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: "Editor"; color: Palette.bright; font-size: 24px; font-weight: 700; }
+                        Text { text: root.editor-name; color: Palette.muted; overflow: elide; }
+                    }
+                    ActionButton { text: "Back to clips"; min-width: 140px; horizontal-stretch: 0; enabled: !root.exporting; clicked => { root.close-editor(); } }
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            background: #000000;
+                            border-radius: 8px;
+                            clip: true;
+                            min-height: 200px;
+                            Image { source: root.preview; width: parent.width; height: parent.height; image-fit: contain; }
+                            if !root.editor-loaded: Text { text: root.editor-status; color: Palette.muted; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                        }
+                        Timeline {
+                            duration: root.duration;
+                            playhead: root.playhead;
+                            trim-start: root.trim-start;
+                            trim-end: root.trim-end;
+                            scrub(t) => { root.scrub(t); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: root.playhead-text; color: Palette.bright; font-weight: 600; width: 80px; vertical-alignment: center; }
+                            ActionButton { text: "-1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(-1); } }
+                            ActionButton { text: "+1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(1); } }
+                            ActionButton { text: "Set start"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-start(); } }
+                            ActionButton { text: "Set end"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-end(); } }
+                            Rectangle { }
+                        }
+                        Text { text: root.trim-text; color: Palette.muted; }
+                    }
+                    VerticalLayout {
+                        width: 300px;
+                        spacing: 12px;
+                        Card {
+                            vertical-stretch: 0;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+                                Text { text: "Audio tracks"; color: Palette.bright; font-weight: 600; }
+                                if root.tracks.length == 0: Text { text: root.editor-loaded ? "This clip has no audio." : "–"; color: Palette.muted; }
+                                for track[i] in root.tracks: HorizontalLayout {
+                                    spacing: 8px;
+                                    CheckBox { text: track.title; checked: track.include; width: 120px; toggled => { root.track-include(i, self.checked); } }
+                                    GainSlider { y: (parent.height - self.height) / 2; value: track.gain; released(v) => { root.track-gain(i, v); } }
+                                    Text { text: track.gain + "%"; color: Palette.text; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                        Card {
+                            vertical-stretch: 0;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+                                Text { text: "Export"; color: Palette.bright; font-weight: 600; }
+                                HorizontalLayout { spacing: 8px; Text { text: "Format"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["MP4", "MKV"]; current-index <=> root.export-format-index; selected => { root.export-changed(); } } }
+                                HorizontalLayout { spacing: 8px; Text { text: "Encoder"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.export-encoders; current-index <=> root.export-encoder-index; selected => { root.export-changed(); } } }
+                                HorizontalLayout { spacing: 8px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 90px; vertical-alignment: center; } LineEdit { text <=> root.export-bitrate; edited => { root.export-changed(); } } }
+                                HorizontalLayout { spacing: 8px; Text { text: "Size"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["Original", "1080p", "720p", "Vertical 1080 × 1920"]; current-index <=> root.resolution-index; selected => { root.export-changed(); } } }
+                                HorizontalLayout { spacing: 8px; Text { text: "Frame rate"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["Original", "60 fps", "30 fps"]; current-index <=> root.fps-index; selected => { root.export-changed(); } } }
+                                Text { text: root.export-estimate; color: Palette.muted; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ActionButton { text: root.exporting ? "Exporting..." : "Export"; primary: true; enabled: root.editor-loaded && !root.exporting; min-width: 0; clicked => { root.export-clip(); } }
+                                    if root.exporting: ActionButton { text: "Cancel"; min-width: 0; clicked => { root.cancel-export(); } }
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }

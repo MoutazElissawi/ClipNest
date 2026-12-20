@@ -11,7 +11,7 @@ use clipnest::config::{self, Settings};
 use clipnest::engine::{Command, Engine, Event, Paths, AUTO_START_RETRIES, DESKTOP, MIC};
 use clipnest::hotkeys::Hotkeys;
 use clipnest::system_events::SystemEvents;
-use clipnest::{autostart, library, runtime, theme};
+use clipnest::{autostart, editor, library, media, runtime, theme};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
@@ -683,6 +683,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             combine_selected(&ui, &a);
         });
+        wire_editor(&ui, &app);
         let weak = ui.as_weak();
         ui.on_toggle_favourite(move |path| {
             let Some(ui) = weak.upgrade() else { return };
@@ -1100,6 +1101,20 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     ui.set_clips_note("3 of 214 clips".into());
     ui.set_selected_count(2);
     ui.set_tags_edit("clutch, ace".into());
+    ui.set_editor_name("Fortnite 2026-12-08 21-14-03.mp4".into());
+    ui.set_editor_loaded(true);
+    ui.set_duration(42.0);
+    ui.set_playhead(12.4);
+    ui.set_trim_start(3.2);
+    ui.set_trim_end(38.0);
+    ui.set_playhead_text(editor::timecode(12.4).into());
+    ui.set_trim_text("Start 0:03.20 · End 0:38.00 · 34.80 s".into());
+    ui.set_tracks(ModelRc::new(VecModel::from(vec![TrackRow { title: "Game".into(), include: true, gain: 100 },
+        TrackRow { title: "Microphone".into(), include: true, gain: 150 }, TrackRow { title: "Discord".into(), include: false, gain: 100 }])));
+    ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    ui.set_export_encoder_index(6);
+    ui.set_export_bitrate("20000".into());
+    ui.set_export_estimate("About 83.1 MB for 34.8 s".into());
     ui.set_pending_delete("Fortnite 2026-12-08 21-02-55.mp4".into());
     toast.set_heading("Clip saved".into());
     toast.set_detail("Fortnite 2026-12-08 21-14-03.mp4".into());
@@ -1128,7 +1143,7 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
         if let Err(error) = show_theme(&ui, &toast, &file) {
             eprintln!("Theme not loaded: {error}");
         }
-        for (page, name) in [(0, "capture"), (1, "clips"), (2, "settings")] {
+        for (page, name) in [(0, "capture"), (1, "clips"), (2, "settings"), (3, "editor")] {
             ui.set_page(page);
             save(&window, 1120, 720, &format!("{look}-{name}.jpg"));
         }
@@ -1289,4 +1304,278 @@ fn combine_selected(ui: &AppWindow, app: &Arc<App>) {
             }
         });
     }).expect("combine thread");
+}
+
+
+// The editor (page 3): one clip at a time. Codex's player decodes the frame under the playhead; the export runs
+// media::export_clip on its own thread, like the Python editor's Job.
+
+struct EditorState {
+    path: std::path::PathBuf,
+    info: media::Info,
+    tracks: Vec<editor::Track>,
+    player: clipnest::player::Player,
+}
+
+thread_local! {
+    static EDITOR: std::cell::RefCell<Option<EditorState>> = const { std::cell::RefCell::new(None) };
+    static PREVIEW_TIMER: Timer = Timer::default();
+}
+static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stream copy first, then every encoder the export knows.
+fn export_encoders() -> Vec<&'static str> {
+    std::iter::once(media::COPY).chain(media::ENCODERS.iter().map(|(label, _)| *label)).collect()
+}
+
+fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
+    ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_edit_clip(move |path| {
+        if let Some(ui) = weak.upgrade() {
+            open_editor(&ui, &a, std::path::PathBuf::from(path.as_str()));
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_close_editor(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        EDITOR.with(|e| e.borrow_mut().take());
+        PREVIEW_TIMER.with(|t| t.stop());
+        ui.set_preview(slint::Image::default());
+        ui.set_editor_loaded(false);
+        ui.set_page(1);
+    });
+    let weak = ui.as_weak();
+    ui.on_scrub(move |time| {
+        if let Some(ui) = weak.upgrade() {
+            seek(&ui, time as f64);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_step(move |by| {
+        if let Some(ui) = weak.upgrade() {
+            seek(&ui, (ui.get_playhead() + by) as f64);
+        }
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_set_start(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_trim_start(ui.get_playhead().min(ui.get_trim_end() - 0.1).max(0.0));
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_set_end(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_trim_end(ui.get_playhead().max(ui.get_trim_start() + 0.1).min(ui.get_duration()));
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_track_include(move |index, on| {
+        let Some(ui) = weak.upgrade() else { return };
+        EDITOR.with(|e| e.borrow_mut().as_mut().and_then(|e| e.tracks.get_mut(index as usize)).map(|t| t.include = on));
+        show_tracks(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_track_gain(move |index, percent| {
+        let Some(ui) = weak.upgrade() else { return };
+        EDITOR.with(|e| e.borrow_mut().as_mut().and_then(|e| e.tracks.get_mut(index as usize)).map(|t| t.gain = percent as f64 / 100.0));
+        show_tracks(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_export_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            show_export(&ui, &a);
+        }
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_export_clip(move || {
+        if let Some(ui) = weak.upgrade() {
+            start_export(&ui, &a);
+        }
+    });
+    ui.on_cancel_export(|| EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst));
+}
+
+/// Opens a clip: probes it off the UI thread, then starts its preview at the first frame.
+fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
+    EDITOR.with(|e| e.borrow_mut().take());
+    PREVIEW_TIMER.with(|t| t.stop());
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    ui.set_page(3);
+    ui.set_editor_name(name.clone().into());
+    ui.set_editor_loaded(false);
+    ui.set_editor_status("Opening the clip...".into());
+    ui.set_preview(slint::Image::default());
+    ui.set_tracks(ModelRc::default());
+    ui.set_duration(0.0);
+    ui.set_trim_start(0.0);
+    ui.set_trim_end(0.0);
+    {
+        let settings = app.settings.lock().unwrap();
+        let encoder = text(&settings, "encoder");
+        let encoders = export_encoders();
+        let index = encoders.iter().position(|e| *e == encoder).or_else(|| encoders.iter().position(|e| *e == "CPU H.264")).unwrap_or(0);
+        ui.set_export_encoder_index(index as i32);
+        ui.set_export_bitrate(text(&settings, "bitrate").into());
+    }
+    let Ok((ffmpeg, ffprobe)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else {
+        ui.set_editor_status("FFmpeg was not found, so clips cannot be opened. Set the FFmpeg folder first.".into());
+        return;
+    };
+    let weak = ui.as_weak();
+    let a = app.clone();
+    std::thread::spawn(move || {
+        let probed = media::probe(&path, &ffprobe, None);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_page() != 3 || ui.get_editor_name().as_str() != name {
+                return; // another clip was opened, or the editor closed, meanwhile
+            }
+            let info = match probed {
+                Ok(info) => info,
+                Err(error) => {
+                    ui.set_editor_status(format!("Could not open the clip: {error}").into());
+                    return;
+                }
+            };
+            let player = match clipnest::player::Player::new(ffmpeg, path.clone(), media::is_hdr(&info.video), 960) {
+                Ok(player) => player,
+                Err(error) => {
+                    ui.set_editor_status(format!("Could not start the preview: {error}").into());
+                    return;
+                }
+            };
+            ui.set_duration(info.duration as f32);
+            ui.set_trim_start(0.0);
+            ui.set_trim_end(info.duration as f32);
+            let tracks = editor::tracks(&info);
+            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player }));
+            let preview = ui.as_weak();
+            PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(40), move || {
+                let Some(ui) = preview.upgrade() else { return };
+                let frame = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| e.player.poll()));
+                match frame {
+                    Some(Ok(frame)) => {
+                        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
+                        ui.set_preview(slint::Image::from_rgba8(buffer));
+                    }
+                    Some(Err(error)) => eprintln!("Preview frame failed: {error}"),
+                    None => {}
+                }
+            }));
+            ui.set_editor_loaded(true);
+            show_tracks(&ui);
+            seek(&ui, 0.0);
+            show_export(&ui, &a);
+        });
+    });
+}
+
+fn seek(ui: &AppWindow, time: f64) {
+    let time = time.clamp(0.0, ui.get_duration() as f64);
+    ui.set_playhead(time as f32);
+    ui.set_playhead_text(editor::timecode(time).into());
+    EDITOR.with(|e| {
+        if let Some(e) = e.borrow_mut().as_mut() {
+            e.player.request(Duration::from_secs_f64(time));
+        }
+    });
+}
+
+fn show_tracks(ui: &AppWindow) {
+    let rows: Vec<TrackRow> = EDITOR.with(|e| e.borrow().as_ref().map(|e| e.tracks.iter().map(|t| TrackRow {
+        title: t.title.clone().into(), include: t.include, gain: (t.gain * 100.0).round() as i32 }).collect()).unwrap_or_default());
+    ui.set_tracks(ModelRc::new(VecModel::from(rows)));
+}
+
+/// The export the window's choices describe, with the clip it applies to.
+fn current_edit(ui: &AppWindow, app: &Arc<App>) -> Option<(media::Edit, media::Info, std::path::PathBuf)> {
+    let encoder = *export_encoders().get(ui.get_export_encoder_index().max(0) as usize)?;
+    let bitrate = ui.get_export_bitrate().trim().parse::<i64>().ok()
+        .unwrap_or_else(|| config::int(&app.settings.lock().unwrap(), "bitrate").unwrap_or(20000));
+    let resolution = editor::RESOLUTIONS.get(ui.get_resolution_index().max(0) as usize).and_then(|(_, r)| *r);
+    let fps = editor::FRAME_RATES.get(ui.get_fps_index().max(0) as usize).map_or(0, |(_, f)| *f);
+    let (start, end) = (ui.get_trim_start() as f64, ui.get_trim_end() as f64);
+    EDITOR.with(|e| e.borrow().as_ref().map(|e| (editor::edit(start, end, encoder, bitrate, &e.tracks, resolution, fps), e.info.clone(), e.path.clone())))
+}
+
+/// The trim line and the size estimate, after any change.
+fn show_export(ui: &AppWindow, app: &Arc<App>) {
+    let (start, end) = (ui.get_trim_start() as f64, ui.get_trim_end() as f64);
+    ui.set_trim_text(format!("Start {} · End {} · {:.2} s", editor::timecode(start), editor::timecode(end), (end - start).max(0.0)).into());
+    let estimate = current_edit(ui, app).map(|(edit, info, _)| media::estimated_size(&edit, Some(&info)));
+    ui.set_export_estimate(match estimate {
+        Some(bytes) if bytes > 0.0 => format!("About {} for {:.1} s", size_text(bytes as u64), (end - start).max(0.0)),
+        _ => String::new(),
+    }.into());
+}
+
+/// Exports to the export folder under a new name, so nothing is replaced; progress in the message line,
+/// the result as a notification.
+fn start_export(ui: &AppWindow, app: &Arc<App>) {
+    let Some((edit, info, path)) = current_edit(ui, app) else { return };
+    let Ok((ffmpeg, _)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else {
+        ui.set_message("FFmpeg was not found. Set the FFmpeg folder first.".into());
+        ui.set_message_error(true);
+        return;
+    };
+    let extension = editor::FORMATS.get(ui.get_export_format_index().max(0) as usize).copied().unwrap_or("mp4");
+    let data = config::data_dir();
+    let folder = library::export_folder(&data, std::path::Path::new(&text(&app.settings.lock().unwrap(), "output")));
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        ui.set_message(format!("Could not create the export folder {}: {error}", folder.display()).into());
+        ui.set_message_error(true);
+        return;
+    }
+    let target = editor::export_target(&folder, &path, extension);
+    EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.set_exporting(true);
+    ui.set_message(format!("Exporting to {}", target.display()).into());
+    ui.set_message_error(false);
+    let events = app.events.clone();
+    let weak = ui.as_weak();
+    std::thread::Builder::new().name("ClipNest export".into()).spawn(move || {
+        let mut last = u32::MAX;
+        let progress_events = events.clone();
+        let result = media::export_clip(&info, &edit, &ffmpeg, &target, &EXPORT_CANCEL, &mut |percent| {
+            if percent != last {
+                last = percent;
+                let _ = progress_events.send(Event::Message(format!("Exporting: {percent}%")));
+            }
+        }, false, None);
+        let notify = |title: &str, detail: String, tone: &str| {
+            let _ = events.send(Event::Notification { title: title.into(), detail, tone: tone.into() });
+        };
+        match result {
+            Ok(out) => {
+                eprintln!("Exported {}", out.display());
+                if let Err(error) = library::register_export(&data, &out) {
+                    eprintln!("Export saved, but its gallery entry could not be stored: {error}");
+                }
+                notify("Export complete", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "saved");
+                let _ = events.send(Event::Message(format!("Export saved: {}", out.display())));
+            }
+            Err(_) if EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst) => {
+                let _ = events.send(Event::Message("Export cancelled. The clip is unchanged.".into()));
+            }
+            Err(error) => {
+                eprintln!("Export failed: {error}");
+                notify("Export failed", error, "error");
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_exporting(false);
+            }
+        });
+    }).expect("export thread");
 }
