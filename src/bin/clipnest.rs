@@ -221,6 +221,8 @@ struct App {
     devices: Mutex<Devices>,
     commands: Sender<Command>,
     hotkeys: Mutex<Hotkeys>,
+    /// The window's own event queue, for work that runs beside the engine (Combine).
+    events: Sender<Event>,
 }
 
 impl App {
@@ -263,6 +265,8 @@ fn refresh_clips(ui: slint::Weak<AppWindow>, output: String) {
             s.free.map(|f| format!(" · {} free", size_text(f))).unwrap_or_default())).unwrap_or_default();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui.upgrade() else { return };
+            SELECTED.with(|s| s.borrow_mut().retain(|p| clips.iter().any(|c| &c.path == p)));
+            ui.set_selected_count(SELECTED.with(|s| s.borrow().len()) as i32);
             ALL_CLIPS.with(|all| *all.borrow_mut() = (clips, truncated));
             ui.set_storage_line(storage_line.into());
             match space {
@@ -311,7 +315,8 @@ fn apply_filter(ui: &AppWindow) {
         let rows: Vec<ClipRow> = shown.iter().map(|c| ClipRow {
             name: c.name.clone().into(), folder: c.folder.clone().into(),
             date: chrono::DateTime::<chrono::Local>::from(c.modified).format("%d %b %Y %H:%M").to_string().into(),
-            size: size_text(c.size).into(), path: c.path.display().to_string().into(), thumb: slint::Image::default(), favorite: c.favorite }).collect();
+            size: size_text(c.size).into(), path: c.path.display().to_string().into(), thumb: slint::Image::default(), favorite: c.favorite,
+            selected: SELECTED.with(|s| s.borrow().contains(&c.path)), tags: c.tags.join(", ").into() }).collect();
         let note = format!("{} of {} clips{}", rows.len(), clips.len(), if *truncated { ", newest 10,000 scanned" } else { "" });
         let paths: Vec<std::path::PathBuf> = shown.iter().take(THUMBNAILS).map(|c| c.path.clone()).collect();
         CLIPS.with(|model| model.set_vec(rows));
@@ -499,6 +504,7 @@ fn main() -> Result<(), slint::PlatformError> {
     eprintln!("ClipNest {} starting; data {}", clipnest::VERSION, data.display());
 
     let (events, event_rx) = channel::<Event>();
+    let app_events = events.clone();
     let mut paths = Paths::standard();
     paths.data = data.clone();
     let (engine, commands) = Engine::new(settings.clone(), paths, events);
@@ -536,7 +542,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }),
     );
-    let app = Arc::new(App { settings: Mutex::new(settings.clone()), devices: Mutex::default(), commands: commands.clone(), hotkeys: Mutex::new(hotkeys) });
+    let app = Arc::new(App { settings: Mutex::new(settings.clone()), devices: Mutex::default(), commands: commands.clone(), hotkeys: Mutex::new(hotkeys), events: app_events });
     fill_devices(&ui, &Devices::default(), &settings);
     *ptt_state.lock().unwrap() = Some(app.clone());
     if let Err(e) = app.configure_hotkeys() {
@@ -641,6 +647,41 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_builtin_theme(move || {
             let (Some(ui), Some(toast)) = (weak.upgrade(), toast_weak.upgrade()) else { return };
             select_theme(&ui, &toast, &a, "");
+        });
+        let weak = ui.as_weak();
+        ui.on_select_clip(move |path, on| {
+            let Some(ui) = weak.upgrade() else { return };
+            let path = std::path::PathBuf::from(path.as_str());
+            let first = SELECTED.with(|s| {
+                let mut selected = s.borrow_mut();
+                if on { selected.insert(path.clone()); } else { selected.remove(&path); }
+                selected.len()
+            });
+            if on && first == 1 {
+                // As the Python dialog: the first clip's tags are the starting text.
+                let tags = ALL_CLIPS.with(|all| all.borrow().0.iter().find(|c| c.path == path).map(|c| c.tags.join(", ")).unwrap_or_default());
+                ui.set_tags_edit(tags.into());
+            }
+            ui.set_selected_count(first as i32);
+            set_row(&path, |row| row.selected = on);
+        });
+        let weak = ui.as_weak();
+        ui.on_clear_selection(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            SELECTED.with(|s| s.borrow_mut().clear());
+            ui.set_selected_count(0);
+            apply_filter(&ui);
+        });
+        let weak = ui.as_weak();
+        ui.on_save_tags(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            save_tags(&ui);
+        });
+        let weak = ui.as_weak();
+        let a = app.clone();
+        ui.on_combine_selected(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            combine_selected(&ui, &a);
         });
         let weak = ui.as_weak();
         ui.on_toggle_favourite(move |path| {
@@ -1053,9 +1094,12 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     let rows: Vec<ClipRow> = [("Fortnite 2026-12-08 21-14-03.mp4", "Fortnite", true), ("Crab Champions 2026-12-06 19-02-41.mp4", "Crab Champions", false),
                               ("VALORANT 2026-12-01 22-40-17.mp4", "VALORANT", false)]
         .iter().map(|(name, folder, favorite)| ClipRow { name: (*name).into(), folder: (*folder).into(), date: "08 Dec 2026 21:14".into(),
-            size: "48.2 MB".into(), path: (*name).into(), thumb: slint::Image::default(), favorite: *favorite }).collect();
+            size: "48.2 MB".into(), path: (*name).into(), thumb: slint::Image::default(), favorite: *favorite,
+            selected: *favorite || name.starts_with("Crab"), tags: if *favorite { "clutch, ace".into() } else { "".into() } }).collect();
     ui.set_clips(ModelRc::new(VecModel::from(rows)));
     ui.set_clips_note("3 of 214 clips".into());
+    ui.set_selected_count(2);
+    ui.set_tags_edit("clutch, ace".into());
     ui.set_pending_delete("Fortnite 2026-12-08 21-02-55.mp4".into());
     toast.set_heading("Clip saved".into());
     toast.set_detail("Fortnite 2026-12-08 21-14-03.mp4".into());
@@ -1140,4 +1184,109 @@ fn start_runtime_setup(ui: &AppWindow, data: std::path::PathBuf, done: Sender<bo
             }
         });
     }).expect("setup thread");
+}
+
+
+// Ticked clips: tags and Combine, after the Python gallery (desktop.py and join_dialog.py).
+
+thread_local! {
+    static SELECTED: std::cell::RefCell<std::collections::BTreeSet<std::path::PathBuf>> = std::cell::RefCell::new(Default::default());
+}
+
+/// Changes one visible row in place, so the list keeps its thumbnails and scroll position.
+fn set_row(path: &std::path::Path, change: impl FnOnce(&mut ClipRow)) {
+    let key = SharedString::from(path.display().to_string());
+    CLIPS.with(|clips| {
+        use slint::Model;
+        if let Some(row) = (0..clips.row_count()).find(|&i| clips.row_data(i).is_some_and(|c| c.path == key)) {
+            let mut clip = clips.row_data(row).unwrap();
+            change(&mut clip);
+            clips.set_row_data(row, clip);
+        }
+    });
+}
+
+/// Replaces the tags on every ticked clip, as the Python "Clip tags" dialog does.
+fn save_tags(ui: &AppWindow) {
+    let tags: Vec<String> = ui.get_tags_edit().split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    let paths: Vec<std::path::PathBuf> = SELECTED.with(|s| s.borrow().iter().cloned().collect());
+    let annotations = library::Annotations::new(config::data_dir().join("clips.sqlite3"));
+    for path in &paths {
+        if let Err(error) = annotations.set(path, Some(&tags), None) {
+            message_box("Clip annotations", &error, MB_ICONWARNING);
+            return;
+        }
+        ALL_CLIPS.with(|all| all.borrow_mut().0.iter_mut().filter(|c| &c.path == path).for_each(|c| c.tags = tags.clone()));
+        set_row(path, |row| row.tags = tags.join(", ").into());
+    }
+    ui.set_message(format!("Tags saved on {} clip{}.", paths.len(), if paths.len() == 1 { "" } else { "s" }).into());
+    ui.set_message_error(false);
+}
+
+static COMBINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Combines the ticked clips in the background, oldest first, next to the first clip. The result arrives as a
+/// notification; the new clip appears in the list when it is saved.
+fn combine_selected(ui: &AppWindow, app: &Arc<App>) {
+    let notify = |title: &str, detail: &str, tone: &str| {
+        let _ = app.events.send(Event::Notification { title: title.into(), detail: detail.into(), tone: tone.into() });
+    };
+    if COMBINING.load(std::sync::atomic::Ordering::SeqCst) {
+        notify("Already combining clips", "Wait for the current combine to finish.", "error");
+        return;
+    }
+    let paths: Vec<std::path::PathBuf> = SELECTED.with(|s| s.borrow().iter().cloned().collect());
+    if paths.len() < 2 {
+        ui.set_message("Tick two or more clips first.".into());
+        ui.set_message_error(true);
+        return;
+    }
+    let Ok((ffmpeg, ffprobe)) = clipnest::media::tools_path(&clipnest::media::chosen_folder(&config::data_dir())) else {
+        notify("Clips not combined", "FFmpeg was not found. Set the FFmpeg folder first.", "error");
+        return;
+    };
+    let (encoder, bitrate) = {
+        let settings = app.settings.lock().unwrap();
+        (text(&settings, "encoder"), config::int(&settings, "bitrate").unwrap_or(20000))
+    };
+    COMBINING.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.set_combining(true);
+    notify(&format!("Combining {} clips", paths.len()), "Oldest first, saved next to the first clip", "");
+    let events = app.events.clone();
+    let weak = ui.as_weak();
+    std::thread::Builder::new().name("ClipNest combine".into()).spawn(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut last = u32::MAX;
+        let progress_events = events.clone();
+        let result = clipnest::join::combine_clips(&paths, &ffmpeg, &ffprobe, &encoder, bitrate, &cancel, &mut |percent| {
+            if percent != last {
+                last = percent;
+                let _ = progress_events.send(Event::Message(format!("Combining clips: {percent}%")));
+            }
+        });
+        COMBINING.store(false, std::sync::atomic::Ordering::SeqCst);
+        let send = |title: &str, detail: String, tone: &str| {
+            let _ = events.send(Event::Notification { title: title.into(), detail, tone: tone.into() });
+        };
+        match result {
+            Ok(path) => {
+                eprintln!("Combined {} clips into {}", paths.len(), path.display());
+                send("Clips combined", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "saved");
+                let _ = events.send(Event::Message(format!("Combined clip saved: {}", path.display())));
+                let _ = events.send(Event::Saved(path.display().to_string()));
+            }
+            Err(error) => {
+                eprintln!("Combine failed: {error}");
+                send("Clips not combined", error, "error");
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_combining(false);
+                SELECTED.with(|s| s.borrow_mut().clear());
+                ui.set_selected_count(0);
+                apply_filter(&ui);
+            }
+        });
+    }).expect("combine thread");
 }

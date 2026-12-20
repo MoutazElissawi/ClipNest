@@ -11,6 +11,8 @@ export struct ClipRow {
     path: string,
     thumb: image,
     favorite: bool,
+    selected: bool,
+    tags: string,
 }
 
 // The Classic colours. Rust reads these at start-up as the built-in look and overwrites them for a theme.
@@ -406,6 +408,10 @@ export component AppWindow inherits Window {
     in-out property <int> corner-index;
     in-out property <string> notification-seconds;
     in property <string> pending-delete;
+    // Clips ticked for tags and Combine.
+    in property <int> selected-count;
+    in-out property <string> tags-edit;
+    in property <bool> combining;
 
     callback start-engine();
     callback toggle-replay();
@@ -422,6 +428,10 @@ export component AppWindow inherits Window {
     callback toggle-favourite(string);
     callback delete-clip(string);
     callback undo-delete();
+    callback select-clip(string, bool);
+    callback clear-selection();
+    callback save-tags();
+    callback combine-selected();
     callback apply-settings();
     callback load-theme();
     callback reload-theme();
@@ -670,6 +680,21 @@ export component AppWindow inherits Window {
                     LineEdit { placeholder-text: "Search names, dates and tags"; text <=> root.query; edited => { root.filter-clips(); } }
                     CheckBox { text: "Favourites only"; checked <=> root.favourites-only; toggled => { root.filter-clips(); } }
                 }
+                if root.selected-count > 0: HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: root.selected-count + " selected"; color: Palette.bright; vertical-alignment: center; width: 90px; }
+                    LineEdit { placeholder-text: "Tags, separated by commas"; text <=> root.tags-edit; accepted => { root.save-tags(); } }
+                    ActionButton { text: "Save tags"; min-width: 110px; height: 32px; clicked => { root.save-tags(); } }
+                    ActionButton {
+                        text: root.combining ? "Combining..." : root.selected-count > 1 ? "Combine " + root.selected-count + " clips" : "Combine";
+                        primary: true;
+                        enabled: root.selected-count > 1 && !root.combining;
+                        min-width: 150px;
+                        height: 32px;
+                        clicked => { root.combine-selected(); }
+                    }
+                    ActionButton { text: "Clear"; min-width: 80px; height: 32px; clicked => { root.clear-selection(); } }
+                }
                 if root.pending-delete != "": HorizontalLayout {
                     spacing: 12px;
                     Text { text: "Deleted " + root.pending-delete; color: Palette.bright; vertical-alignment: center; }
@@ -689,6 +714,11 @@ export component AppWindow inherits Window {
                                 padding-top: 8px;
                                 padding-bottom: 8px;
                                 spacing: 16px;
+                                CheckBox {
+                                    width: 24px;
+                                    checked: clip.selected;
+                                    toggled => { root.select-clip(clip.path, self.checked); }
+                                }
                                 Rectangle {
                                     width: 107px;
                                     border-radius: 6px;
@@ -699,7 +729,7 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     Text { text: clip.name; color: Palette.text; overflow: elide; }
-                                    Text { text: clip.folder; color: Palette.faint; font-size: 12px; }
+                                    Text { text: clip.tags == "" ? clip.folder : clip.folder + " · " + clip.tags; color: Palette.faint; font-size: 12px; overflow: elide; }
                                 }
                                 Text { text: clip.date; color: Palette.muted; width: 130px; vertical-alignment: center; }
                                 Text { text: clip.size; color: Palette.muted; width: 80px; horizontal-alignment: right; vertical-alignment: center; }

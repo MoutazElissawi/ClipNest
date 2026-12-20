@@ -64,3 +64,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   download. The app's engine thread waits for setup; progress shows in the window; closing cancels; failure shows a dialog
   and quits (retry on next launch). Error dialogs: startup failure, theme load failure, a crash message box (panic hook);
   engine errors also raise the "ClipNest needs attention" notification as in Python.
+- 2026-12-20 (Claude): tags and Combine. Clip rows have a tick box and show tags; a selection bar edits tags (replaces on
+  all ticked, like Python) and combines ("Combine N clips", one at a time, progress in the message line, result as a
+  notification, new clip appears via Event::Saved). `join::combined_name` and `join::combine_clips` (port of
+  join_dialog.py) are in join.rs with tests; one makes two 1 s clips with the user's FFmpeg and joins them by copy.

@@ -16,6 +16,47 @@ use crate::media::{export_args, file_identity, probe, run_ffmpeg, Edit, Info};
 type R<T> = Result<T, String>;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Port of join_dialog.combine_work: oldest first, named by combined_name. Streams are copied when the clips match;
+/// otherwise they are re-encoded with `encoder` when it works, else the first encoder that does.
+pub fn combine_clips(paths: &[PathBuf], ffmpeg: &Path, ffprobe: &Path, encoder: &str, bitrate: i64, cancel: &AtomicBool,
+                     progress: &mut dyn FnMut(u32)) -> R<PathBuf> {
+    let ordered = oldest_first(paths.to_vec());
+    let infos = ordered.iter().map(|p| probe(p, ffprobe, Some(cancel))).collect::<R<Vec<_>>>()?;
+    if infos.iter().any(|i| i.audio.len() != infos[0].audio.len()) {
+        return Err("These clips have different numbers of audio tracks, so they cannot be combined.".into());
+    }
+    let reencode = !copy_compatible(&infos);
+    let mut chosen = encoder.to_string();
+    if reencode {
+        let (available, _) = crate::media::available_encoders(ffmpeg, Some(cancel))?;
+        let first = available.first().ok_or("No working encoder was found to re-encode these clips.")?;
+        if !available.contains(&chosen) {
+            chosen = first.clone();
+        }
+    }
+    let target = combined_name(&ordered);
+    combine(&ordered, ffmpeg, ffprobe, &target, &CombineOptions { reencode, encoder: chosen, bitrate, confirm_audio_order: false }, cancel, progress)
+}
+
+/// The first clip's name followed by each later clip's number, in the first clip's folder; never an existing file.
+pub fn combined_name(paths: &[PathBuf]) -> PathBuf {
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let first = &paths[0];
+    let mut parts = vec![stem(first)];
+    for path in &paths[1..] {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        parts.push(parse_clip_name(&name).map(|(_, _, number)| number).filter(|n| !n.is_empty()).unwrap_or_else(|| stem(path)));
+    }
+    let suffix = first.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| e == "mkv" || e == "mp4")
+        .unwrap_or_else(|| "mkv".into());
+    let mut name = parts.join("_");
+    let folder = first.parent().unwrap_or(Path::new("."));
+    while folder.join(format!("{name}.{suffix}")).exists() {
+        name.push_str("_copy");
+    }
+    folder.join(format!("{name}.{suffix}"))
+}
+
 /// Clips in the order they were recorded: by the date and time in a ClipNest file name, else by the file's own date.
 pub fn oldest_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let recorded = |path: &PathBuf| -> f64 {
@@ -257,6 +298,43 @@ pub fn thumbnail(path: &Path, ffmpeg: &Path, cache: &Path, cancel: &AtomicBool) 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Two one-second clips made with the user's FFmpeg on the CPU, joined by stream copy. Skips without FFmpeg.
+    #[test]
+    fn matching_clips_combine_by_copy_into_one_clip() {
+        let Ok((ffmpeg, ffprobe)) = crate::media::tools_path(&crate::media::chosen_folder(&crate::config::data_dir())) else { return };
+        let dir = std::env::temp_dir().join(format!("clipnest-join-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for name in ["Test_2026-12-20_10-00-00_1.mkv", "Test_2026-12-20_10-00-05_2.mkv"] {
+            let path = dir.join(name);
+            let args: Vec<String> = [ffmpeg.display().to_string().as_str(), "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1",
+                "-f", "lavfi", "-i", "sine=d=1", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest"]
+                .iter().map(|s| s.to_string()).chain([path.display().to_string()]).collect();
+            assert_eq!(crate::process::run(&args, Duration::from_secs(60), None).unwrap().code, 0);
+            paths.push(path);
+        }
+        let cancel = AtomicBool::new(false);
+        let out = combine_clips(&[paths[1].clone(), paths[0].clone()], &ffmpeg, &ffprobe, "CPU H.264", 2000, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(out, dir.join("Test_2026-12-20_10-00-00_1_2.mkv"));
+        let duration = probe(&out, &ffprobe, None).unwrap().duration;
+        assert!((1.8..2.3).contains(&duration), "{duration}");
+    }
+
+    #[test]
+    fn combined_clip_is_named_after_the_first_clip_and_the_later_numbers() {
+        let dir = std::env::temp_dir().join(format!("clipnest-join-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("Helldivers 2_11-11-2026_00-50-41_423062.mkv");
+        let paths = [first.clone(), dir.join("Helldivers 2_11-11-2026_00-52-10_816355.mkv"), dir.join("other clip.mp4")];
+        let target = combined_name(&paths);
+        assert_eq!(target, dir.join("Helldivers 2_11-11-2026_00-50-41_423062_816355_other clip.mkv"));
+        std::fs::write(&target, b"x").unwrap();
+        assert_eq!(combined_name(&paths), dir.join("Helldivers 2_11-11-2026_00-50-41_423062_816355_other clip_copy.mkv"), "never replaces a file");
+        assert_eq!(combined_name(&[dir.join("a.mov"), dir.join("b.mov")]), dir.join("a_b.mkv"));
+    }
 
     fn info(codec: &str, title: &str) -> Info {
         Info { video: json!({"codec_name": codec, "width": 1920}), audio: vec![json!({"codec_name": "aac", "tags": {"title": title}})], ..Info::default() }
