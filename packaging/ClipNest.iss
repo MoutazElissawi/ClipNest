@@ -20,6 +20,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 WizardStyle=modern
+LicenseFile={#PayloadDir}\notices\LICENSE.txt
 Compression=lzma2
 CompressionThreads=2
 SolidCompression=yes

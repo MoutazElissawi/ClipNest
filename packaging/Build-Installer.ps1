@@ -14,7 +14,9 @@ $version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9A-Za-z.+-]+)"').G
 if (-not $version) { throw 'Could not read the ClipNest version from Cargo.toml.' }
 
 $runtime = (Resolve-Path -LiteralPath $ObsRuntime).Path
-$obsVersion = '32.2.2'
+$runtimeSource = Get-Content -Raw -LiteralPath (Join-Path $project 'src\runtime.rs')
+$obsVersion = [regex]::Match($runtimeSource, 'OBS_VERSION: &str = "([0-9.]+)"').Groups[1].Value
+if (-not $obsVersion) { throw 'Could not read the pinned OBS version from src/runtime.rs.' }
 $notices = (Resolve-Path -LiteralPath $NoticesDirectory).Path
 foreach ($file in @(
     'bin\64bit\obs.dll', 'bin\64bit\libobs-d3d11.dll', 'bin\64bit\obs-ffmpeg-mux.exe', 'bin\64bit\obs-nvenc-test.exe',
@@ -76,6 +78,7 @@ function Invoke-IdleBuild($Program, $Arguments, $Name) {
         NoNewWindow = $true
     }
     $job = Start-Process @launch
+    $null = $job.Handle
     if (-not $job.HasExited) { $job.PriorityClass = 'Idle' }
     $job.WaitForExit()
     if ($job.ExitCode -ne 0) { throw "$Name failed with exit code $($job.ExitCode). Logs: $package" }
