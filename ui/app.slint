@@ -472,6 +472,7 @@ export component AppWindow inherits Window {
     in property <string> export-estimate;
     in property <bool> exporting;
     in property <string> editor-status;
+    in property <bool> playing;
 
     callback start-engine();
     callback toggle-replay();
@@ -503,6 +504,8 @@ export component AppWindow inherits Window {
     callback export-changed();
     callback export-clip();
     callback cancel-export();
+    callback toggle-play();
+    callback play-selection();
     callback apply-settings();
     callback load-theme();
     callback reload-theme();
@@ -859,6 +862,12 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             Text { text: root.playhead-text; color: Palette.bright; font-weight: 600; width: 80px; vertical-alignment: center; }
+                            ActionButton { text: root.playing ? "Pause" : "Play"; primary: true; min-width: 80px; height: 32px; enabled: root.editor-loaded; clicked => { root.toggle-play(); } }
+                            ActionButton { text: "Play selection"; min-width: 120px; height: 32px; enabled: root.editor-loaded; clicked => { root.play-selection(); } }
+                            Rectangle { }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
                             ActionButton { text: "-1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(-1); } }
                             ActionButton { text: "+1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(1); } }
                             ActionButton { text: "Set start"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-start(); } }

@@ -1315,6 +1315,8 @@ struct EditorState {
     info: media::Info,
     tracks: Vec<editor::Track>,
     player: clipnest::player::Player,
+    /// Playing with sound; None while paused or scrubbing.
+    playback: Option<clipnest::playback::Playback>,
 }
 
 thread_local! {
@@ -1342,6 +1344,7 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
         let Some(ui) = weak.upgrade() else { return };
         EDITOR.with(|e| e.borrow_mut().take());
         PREVIEW_TIMER.with(|t| t.stop());
+        ui.set_playing(false);
         ui.set_preview(slint::Image::default());
         ui.set_editor_loaded(false);
         ui.set_page(1);
@@ -1403,6 +1406,54 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
         }
     });
     ui.on_cancel_export(|| EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst));
+    let weak = ui.as_weak();
+    ui.on_toggle_play(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_playing() {
+            stop_playback(&ui);
+            return;
+        }
+        let (playhead, duration) = (ui.get_playhead() as f64, ui.get_duration() as f64);
+        start_playback(&ui, if playhead >= duration - 0.05 { 0.0 } else { playhead }, duration);
+    });
+    let weak = ui.as_weak();
+    ui.on_play_selection(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        start_playback(&ui, ui.get_trim_start() as f64, ui.get_trim_end() as f64);
+    });
+}
+
+/// Plays from..to with every included track mixed at its gain, as it will export.
+fn start_playback(ui: &AppWindow, from: f64, to: f64) {
+    stop_playback(ui);
+    let Ok((ffmpeg, _)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else { return };
+    let result = EDITOR.with(|e| {
+        let mut editor = e.borrow_mut();
+        let editor = editor.as_mut()?;
+        let size = |key: &str| editor.info.video[key].as_u64().unwrap_or(0) as u32;
+        let options = clipnest::playback::Options {
+            from, to, hdr: media::is_hdr(&editor.info.video), source_size: (size("width"), size("height")), max_width: 960,
+            audio: editor.tracks.iter().filter(|t| t.include).map(|t| (t.index, t.gain)).collect(),
+        };
+        Some(clipnest::playback::Playback::start(&ffmpeg, &editor.path, options).map(|p| editor.playback = Some(p)))
+    });
+    match result {
+        Some(Ok(())) => ui.set_playing(true),
+        Some(Err(error)) => {
+            ui.set_message(format!("Could not play the clip: {error}").into());
+            ui.set_message_error(true);
+        }
+        None => {}
+    }
+}
+
+fn stop_playback(ui: &AppWindow) {
+    EDITOR.with(|e| {
+        if let Some(editor) = e.borrow_mut().as_mut() {
+            editor.playback = None;
+        }
+    });
+    ui.set_playing(false);
 }
 
 /// Opens a clip: probes it off the UI thread, then starts its preview at the first frame.
@@ -1458,10 +1509,33 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
             ui.set_trim_start(0.0);
             ui.set_trim_end(info.duration as f32);
             let tracks = editor::tracks(&info);
-            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player }));
+            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None }));
             let preview = ui.as_weak();
-            PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(40), move || {
+            PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(15), move || {
                 let Some(ui) = preview.upgrade() else { return };
+                // While playing, playback's frames and clock drive the preview and the playhead.
+                let played = EDITOR.with(|e| {
+                    let mut editor = e.borrow_mut();
+                    let editor = editor.as_mut()?;
+                    let playback = editor.playback.as_ref()?;
+                    let (frame, position, done) = (playback.take_frame(), playback.position(), playback.finished());
+                    if done {
+                        editor.playback = None;
+                    }
+                    Some((frame, position, done))
+                });
+                if let Some((frame, position, done)) = played {
+                    if let Some(frame) = frame {
+                        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
+                        ui.set_preview(slint::Image::from_rgba8(buffer));
+                    }
+                    ui.set_playhead(position as f32);
+                    ui.set_playhead_text(editor::timecode(position).into());
+                    if done {
+                        ui.set_playing(false);
+                    }
+                    return;
+                }
                 let frame = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| e.player.poll()));
                 match frame {
                     Some(Ok(frame)) => {
@@ -1481,6 +1555,7 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
 }
 
 fn seek(ui: &AppWindow, time: f64) {
+    stop_playback(ui);
     let time = time.clamp(0.0, ui.get_duration() as f64);
     ui.set_playhead(time as f32);
     ui.set_playhead_text(editor::timecode(time).into());
@@ -1522,6 +1597,7 @@ fn show_export(ui: &AppWindow, app: &Arc<App>) {
 /// Exports to the export folder under a new name, so nothing is replaced; progress in the message line,
 /// the result as a notification.
 fn start_export(ui: &AppWindow, app: &Arc<App>) {
+    stop_playback(ui);
     let Some((edit, info, path)) = current_edit(ui, app) else { return };
     let Ok((ffmpeg, _)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else {
         ui.set_message("FFmpeg was not found. Set the FFmpeg folder first.".into());

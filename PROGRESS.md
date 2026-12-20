@@ -73,3 +73,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   name, timecode; 5 tests incl. a real 3 s -> 1 s CPU export). Clips rows get Edit; the page scrubs Codex's Player
   (40 ms poll), sets start/end at the playhead, includes/gains tracks, picks format/encoder/size/fps, estimates size and
   exports to library::export_folder on a thread (progress, cancel, notification, register_export).
+- 2026-12-20 (Claude): editor playback with sound. `src/playback.rs`: FFmpeg -> 30 fps rawvideo frames, a second FFmpeg mixes
+  the included tracks at their gains to 48 kHz s16le for waveOut (windows-sys Win32_Media_Audio); the first audio buffer
+  starts the shared clock; late frames are dropped. Play / Pause and Play selection in the editor. 5 tests: args, sizes,
+  real silent playback in real time, and the real mix command producing 1 s of PCM. Not yet heard: waveOut output itself.

@@ -14,6 +14,7 @@ pub mod join;
 pub mod library;
 pub mod media;
 pub mod obs;
+pub mod playback;
 pub mod player;
 pub mod process;
 pub mod replay;
