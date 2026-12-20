@@ -18,7 +18,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 | 3 | Clip tools: export, combine, probe, thumbnails, library, tags | 2-4 h | Code done, unit-tested; export args verified identical to Python. |
 | 4 | Slint UI: Capture, Clips/gallery, Settings, tray, notifications, themes | 12-20 h | Builds (20:00): `ui/app.slint` + `bin/clipnest.rs` with Capture, Clips list (thumbnails shared with DATA/thumbnails, game filter, search, favourites-only from clips.sqlite3), Settings (capture target, display/window/mic/desktop pickers from the recorder's device lists, replay mode, encoder, fps, bitrate, shortcuts, startup options), tray menu, toasts, hotkeys, PTT, system events, autostart (installed copy only), single-instance guard, CLIPNEST_DATA test folder. Never launched yet (user playing). Missing: notification/appearance settings + toast corner, Dial theme, tag editing/favourite toggle/combine/delete-with-undo UI, first-run setup, error dialogs. |
 | 5 | Editor with video playback and trimming | 6-10 h | FFmpeg preview backend ready for editor integration. It decodes scaled RGBA frames on demand and cancels obsolete seeks. |
-| 6 | Port the Python tests' behaviour, installer, release | 5-8 h | 54 Rust tests so far |
+| 6 | Port the Python tests' behaviour, installer, release | 5-8 h | Backend regression tests and side-by-side installer built. Live recorder and installation checks await user approval. |
 
 ## Module map (src/)
 - `obs.rs` libobs bindings (dynamic load of obs.dll 32.2.2). `tasks.rs` OBS UI-task thread.
@@ -39,6 +39,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 - `process.rs` child processes with timeout/cancel, no console window.
 - `player.rs` editor preview worker for polling the latest requested frame. It scales and optionally tone maps in FFmpeg.
 - `packaging/` builds the side-by-side Inno Setup preview with a private OBS runtime. Installation awaits user approval.
+- The Python backend regression port covers clip archiving, storage accounting, saved defaults and migrations, libobs ABI, pipe events and errors, session lock, late saves, export formats and track mutes, combine cancellation, and continuous replay rollover and recovery. The FFmpeg checks use generated media. Python Qt-specific tests still refer to the shipping UI, and live recorder checks are deferred separately.
 
 ## Findings to tell the user
 - Python bug: `library_filter` builds clip keys from scandir stats, whose st_ino is always 0 on Windows, so the full-library

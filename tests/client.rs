@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, SystemTime};
 
 use clipnest::client::{copy_if_changed, ClientError, NativeClient};
@@ -42,4 +42,53 @@ fn copy_if_changed_keeps_the_source_time_and_skips_unchanged_files() {
     permissions.set_readonly(false);
     std::fs::set_permissions(&target, permissions).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn pipe_events_and_native_errors_do_not_break_the_next_request() {
+    let dir = temp("pipe-fixture");
+    let host = dir.join("protocol-fixture.cmd");
+    std::fs::write(&host, concat!(
+        "@echo off\r\n",
+        "\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" ",
+        "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"%~dp0rpc.ps1\"\r\n",
+    )).unwrap();
+    std::fs::write(dir.join("rpc.ps1"), r#"
+$ErrorActionPreference = 'Stop'
+function Send($Message) {
+    [Console]::WriteLine(($Message | ConvertTo-Json -Compress))
+}
+while ($null -ne ($line = [Console]::ReadLine())) {
+    $request = ConvertFrom-Json $line
+    $reply = @{ id = $request.id; result = @{} }
+    switch ($request.method) {
+        'Initialize' { $reply.result = @{ version = 'fixture' } }
+        'Fail' {
+            Send @{ event = 'ReplayBufferSaved'; data = @{ savedReplayPath = 'replay.mkv' } }
+            $reply = @{ id = $request.id; error = 'fixture error' }
+        }
+        'Echo' { $reply.result = $request.args }
+        'Shutdown' { Send $reply; exit 0 }
+    }
+    Send $reply
+}
+"#).unwrap();
+    let (events, received) = mpsc::channel();
+    let mut client = NativeClient::start(&json!({}), &host, &dir, Box::new(move |event, data| {
+        let _ = events.send((event.to_string(), data.clone()));
+    }), Arc::new(|| {})).unwrap();
+
+    let version = client.info["version"].clone();
+    let failure = client.call("Fail", json!({}));
+    let event = received.try_recv();
+    let echo = client.call("Echo", json!({"value": 42}));
+    let shutdown = client.close();
+    assert!(!client.running() && !client.forced());
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(version, "fixture");
+    assert_eq!(failure, Err(ClientError::Native("fixture error".into())));
+    assert_eq!(event.unwrap(), ("ReplayBufferSaved".into(), json!({"savedReplayPath": "replay.mkv"})));
+    assert_eq!(echo.unwrap(), json!({"value": 42}));
+    shutdown.unwrap();
 }

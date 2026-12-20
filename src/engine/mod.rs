@@ -1386,4 +1386,58 @@ mod tests {
         assert_eq!(reloaded.pending_replay().unwrap()["category"], "Valorant");
         std::fs::remove_dir_all(&data).unwrap();
     }
+
+    #[test]
+    fn late_and_duplicate_callbacks_leave_the_newer_save_pending() {
+        let data = std::env::temp_dir().join(format!("clipnest-late-replay-{}", std::process::id()));
+        let output = data.join("clips");
+        let staging = output.join("_Unsorted");
+        std::fs::create_dir_all(&staging).unwrap();
+        let paths = Paths { data: data.clone(), engine: data.join("engine"), host: None };
+        let (events, received) = channel();
+        let (mut engine, _) = Engine::new(settings(), paths, events);
+        engine.pending_replays.insert("s1-1".into(), json!({
+            "request": "s1-1", "category": "Helldivers 2", "output": output, "timed_out": true,
+        }));
+        engine.pending_replays.insert("s1-2".into(), json!({
+            "request": "s1-2", "category": "Desktop", "output": output,
+        }));
+        let late = staging.join("Replay_s1-1_2026-12-19_19-02-11_123456.mkv");
+        std::fs::write(&late, b"original replay").unwrap();
+        let callback = json!({"savedReplayPath": late});
+        engine.on_event("ReplayBufferSaved", &callback);
+        engine.on_event("ReplayBufferSaved", &callback);
+
+        assert!(!engine.pending_replays.contains_key("s1-1"));
+        assert_eq!(engine.pending_replay().unwrap()["request"], "s1-2");
+        let saved: Vec<_> = received.try_iter().filter_map(|event| match event {
+            Event::Saved(path) => Some(PathBuf::from(path)),
+            _ => None,
+        }).collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].parent(), Some(output.join("Helldivers 2").as_path()));
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"original replay");
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn lock_blocks_capture_and_unlock_does_not_start_an_idle_engine() {
+        let data = std::env::temp_dir().join(format!("clipnest-locked-{}", std::process::id()));
+        // Even an unexpected attempt to connect could only start this missing executable.
+        let paths = Paths { data: data.clone(), engine: data.join("engine"), host: Some(data.join("missing.exe")) };
+        let (events, received) = channel();
+        let (mut engine, _) = Engine::new(settings(), paths, events);
+        engine.handle(Command::SuspendCapture("Windows locked".into())).unwrap();
+        for command in [Command::Connect, Command::ToggleReplay, Command::ToggleRecord, Command::SaveReplay] {
+            engine.handle(command).unwrap();
+        }
+        assert!(engine.system_suspended);
+        assert_eq!(received.try_iter().filter(|event| matches!(event, Event::Message(message)
+            if message.contains("Capture is paused"))).count(), 4);
+
+        engine.handle(Command::RecoverCapture("Windows unlocked".into())).unwrap();
+        assert!(!engine.system_suspended);
+        assert!(engine.rpc.is_none());
+        assert!(engine.recovery_intent.is_none());
+    }
 }

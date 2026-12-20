@@ -496,6 +496,7 @@ mod tests {
         assert_eq!(catalog.classify("", "CrabChampions.exe"), "Crab Champions");
         assert_eq!(catalog.classify("C:\\x\\Chivalry2-Win64-Shipping.exe", ""), "Chivalry 2");
         assert_eq!(catalog.classify("C:\\Steam\\steamapps\\common\\Fortnite\\bin\\f.exe", ""), "Fortnite");
+        assert_eq!(catalog.classify("C:\\Steam\\steamapps\\common\\Fortnite2\\bin\\f.exe", ""), "Desktop");
         assert_eq!(catalog.classify("C:\\Windows\\explorer.exe", ""), "Desktop");
     }
 
