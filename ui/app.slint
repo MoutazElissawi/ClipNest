@@ -481,7 +481,28 @@ export component AppWindow inherits Window {
     in-out property <string> ptt-key;
     in property <[string]> encoders;
     in-out property <int> encoder-index;
+    in property <[bool]> hdr-by-encoder;
+    private property <bool> recording-hdr-supported: root.encoder-index >= 0 && root.encoder-index < root.hdr-by-encoder.length && root.hdr-by-encoder[root.encoder-index];
+    in-out property <bool> record-hdr;
+    in-out property <int> nvenc-preset-index: 2;
+    in-out property <int> recording-size-index: 2;
+    in-out property <string> recording-width: "1920";
+    in-out property <string> recording-height: "1080";
     in-out property <int> capture-index;
+    in-out property <int> display-method-index;
+    in-out property <int> window-method-index;
+    in-out property <bool> game-layer: true;
+    in-out property <bool> guess-fullscreen-games;
+    in-out property <int> game-audio-index;
+    in-out property <int> recording-audio-layout-index;
+    in property <[string]> recording-app-labels;
+    in property <[string]> recording-app-values;
+    in-out property <int> recording-app-index;
+    in property <[string]> recording-track-labels;
+    in property <[string]> recording-track-values;
+    in property <[int]> recording-track-indices;
+    in-out property <string> recording-audio-bitrate: "192";
+    in-out property <string> recording-mic-bitrate: "192";
     in-out property <int> replay-mode-index;
     in property <[string]> monitor-names;
     in-out property <int> monitor-index;
@@ -561,6 +582,9 @@ export component AppWindow inherits Window {
     callback mic-mode-changed(int);
     callback mic-gain-changed(int);
     callback capture-switched(int);
+    callback refresh-devices();
+    callback recording-size-changed(int);
+    callback select-recording-track(int, int);
     callback refresh-clips();
     callback filter-clips();
     callback open-game(int);
@@ -1123,11 +1147,80 @@ export component AppWindow inherits Window {
                                 HorizontalLayout { spacing: 12px; Text { text: "Capture"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Games only", "Display", "All displays", "Window", "Game"]; current-index <=> root.capture-index; } }
                                 if root.capture-index == 1: HorizontalLayout { spacing: 12px; Text { text: "Display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.monitor-names; current-index <=> root.monitor-index; } }
                                 if root.capture-index >= 3: HorizontalLayout { spacing: 12px; Text { text: "Window"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.window-names; current-index <=> root.window-index; } }
+                                if root.capture-index == 1 || root.capture-index == 2: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Display method"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox { model: ["Windows Graphics Capture", "Automatic", "DXGI Desktop Duplication"]; current-index <=> root.display-method-index; }
+                                }
+                                if root.capture-index == 1 || root.capture-index == 2: CheckBox { text: "Hook games that hide from display capture"; checked <=> root.game-layer; }
+                                if root.capture-index == 3: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Window method"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox { model: ["Windows Graphics Capture", "Automatic", "BitBlt"]; current-index <=> root.window-method-index; }
+                                }
+                                if root.capture-index == 0: CheckBox { text: "Treat unknown fullscreen programs as games"; checked <=> root.guess-fullscreen-games; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    ActionButton { text: "Refresh capture devices"; min-width: 170px; enabled: root.connected; clicked => { root.refresh-devices(); } }
+                                }
                                 HorizontalLayout { spacing: 12px; Text { text: "Microphone"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.mic-names; current-index <=> root.mic-index; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Desktop audio"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.output-names; current-index <=> root.output-index; } }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Audio tracks"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox { model: ["Standard", "One track per app"]; current-index <=> root.recording-audio-layout-index; }
+                                }
+                                if root.recording-audio-layout-index == 0 && root.capture-index == 0: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Game audio"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox { model: ["Everything you hear", "Only the game", "Everything, plus the game on its own track"]; current-index <=> root.game-audio-index; }
+                                }
+                                if root.recording-audio-layout-index == 0: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Application track"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox { model: root.recording-app-labels; current-index <=> root.recording-app-index; }
+                                }
+                                if root.recording-audio-layout-index == 1: VerticalLayout {
+                                    spacing: 8px;
+                                    for source[i] in root.recording-track-indices: HorizontalLayout {
+                                        spacing: 12px;
+                                        Text { text: "Track " + (i + 1); color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                        ComboBox {
+                                            model: root.recording-track-labels;
+                                            current-index: source;
+                                            selected => { root.select-recording-track(i, self.current-index); }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout { spacing: 12px; Text { text: "Audio bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.recording-audio-bitrate; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Mic bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.recording-mic-bitrate; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Replay mode"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Classic (in memory)", "Continuous (on disk)"]; current-index <=> root.replay-mode-index; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Replay length (seconds)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-seconds; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Encoder"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.encoders; current-index <=> root.encoder-index; } }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Encoder"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox {
+                                        model: root.encoders; current-index <=> root.encoder-index;
+                                        selected => { if !root.recording-hdr-supported { root.record-hdr = false; } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "NVIDIA effort"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox { model: ["Fastest · P1", "Efficient · P3", "Balanced · P4", "Quality · P5"]; current-index <=> root.nvenc-preset-index; enabled: root.encoder-index == 0 || root.encoder-index == 1; }
+                                }
+                                CheckBox { text: "Record in HDR (10-bit)"; checked <=> root.record-hdr; enabled: root.recording-hdr-supported; }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "Resolution"; color: Palette.muted; width: 180px; vertical-alignment: center; }
+                                    ComboBox {
+                                        model: ["3840 × 2160", "2560 × 1440", "1920 × 1080", "1600 × 900", "1280 × 720", "Custom"];
+                                        current-index <=> root.recording-size-index;
+                                        selected => { root.recording-size-changed(self.current-index); }
+                                    }
+                                    if root.recording-size-index == 5: LineEdit { text <=> root.recording-width; placeholder-text: "Width"; min-width: 64px; }
+                                    if root.recording-size-index == 5: LineEdit { text <=> root.recording-height; placeholder-text: "Height"; min-width: 64px; }
+                                }
                                 HorizontalLayout { spacing: 12px; Text { text: "Frame rate"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.fps; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.bitrate; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Save replay shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-key; } }

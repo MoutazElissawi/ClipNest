@@ -13,7 +13,7 @@ use clipnest::hotkeys::Hotkeys;
 use clipnest::system_events::SystemEvents;
 use clipnest::{autostart, editor, library, media, runtime, theme};
 use serde_json::Value;
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::TrayIconBuilder;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
@@ -25,6 +25,9 @@ slint::include_modules!();
 const MIC_MODES: [&str; 3] = ["Always on", "Push to talk", "Muted"];
 const CAPTURE_TARGETS: [&str; 5] = ["games", "display", "displays", "window", "game"];
 const REPLAY_MODES: [&str; 2] = ["classic", "continuous"];
+const CAPTURE_METHODS: [i64; 3] = [2, 0, 1];
+const NVENC_PRESETS: [&str; 4] = ["p1", "p3", "p4", "p5"];
+const RECORDING_SIZES: [(i64, i64); 5] = [(3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1280, 720)];
 
 /// The recorder's device lists as (name, value), filled when it reports them.
 #[derive(Default)]
@@ -34,6 +37,7 @@ struct Devices {
     windows: Vec<(String, Value)>,
     mics: Vec<(String, Value)>,
     outputs: Vec<(String, Value)>,
+    audio_apps: Vec<(String, Value)>,
 }
 
 fn items(list: &Value) -> Vec<(String, Value)> {
@@ -62,6 +66,73 @@ fn names(list: &[(String, Value)]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(list.iter().map(|(n, _)| SharedString::from(n.as_str())).collect::<Vec<_>>()))
 }
 
+fn audio_app_key(value: &str) -> Option<String> {
+    let window = value.strip_prefix("app:").unwrap_or(value);
+    let exe = window.rsplit(':').next()?;
+    (!exe.is_empty() && window.split(':').count() == 3).then(|| exe.to_ascii_lowercase())
+}
+
+fn audio_option_index(options: &[(String, Value)], selected: &str) -> i32 {
+    let app = audio_app_key(selected);
+    options.iter().position(|(_, value)| value.as_str().is_some_and(|value| {
+        value == selected || app.is_some() && audio_app_key(value) == app
+    })).unwrap_or(0) as i32
+}
+
+fn recording_audio_options(devices: &Devices, saved_app: &str, saved_tracks: &[&str]) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    let mut running = std::collections::BTreeMap::new();
+    let candidates = if devices.audio_apps.is_empty() { &devices.windows } else { &devices.audio_apps };
+    for (name, value) in candidates {
+        if let Some(key) = value.as_str().and_then(audio_app_key) {
+            running.entry(key).or_insert_with(|| (name.clone(), value.clone()));
+        }
+    }
+    let mut apps: Vec<_> = running.values().cloned().collect();
+    apps.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    apps.insert(0, ("Off".into(), "".into()));
+    if !saved_app.is_empty() && audio_option_index(&apps, saved_app) == 0 {
+        apps.push(("Saved application (not running)".into(), saved_app.into()));
+    }
+
+    for track in config::default_audio_tracks() {
+        if let Some(window) = track.strip_prefix("app:") {
+            if let Some(key) = audio_app_key(window) {
+                let label = window.split(':').next().unwrap_or(window).to_string();
+                running.entry(key).or_insert((label, window.into()));
+            }
+        }
+    }
+    let mut sources: Vec<_> = [
+        ("Off", "off"), ("Everything · Mix", "mix"), ("Everything you hear · Desktop", "desktop"),
+        ("Microphone", "mic"), ("The game you're playing", "game"),
+    ].into_iter().map(|(label, value)| (label.to_string(), Value::from(value))).collect();
+    let mut app_sources: Vec<_> = running.into_values().filter_map(|(name, value)| {
+        let window = value.as_str()?;
+        let title = config::app_track_name(window);
+        Some((if title.is_empty() { name } else { title }, Value::from(format!("app:{window}"))))
+    }).collect();
+    app_sources.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    sources.extend(app_sources);
+    for &saved in saved_tracks {
+        if let Some(window) = saved.strip_prefix("app:") {
+            if audio_option_index(&sources, saved) == 0 {
+                sources.push((format!("{} (not running)", config::app_track_name(window)), saved.into()));
+            }
+        }
+    }
+    (apps, sources)
+}
+
+fn recording_audio_values(ui: &AppWindow) -> (String, Vec<String>) {
+    let app = ui.get_recording_app_values().row_data(ui.get_recording_app_index().max(0) as usize)
+        .unwrap_or_default().to_string();
+    let sources = ui.get_recording_track_values();
+    let tracks = ui.get_recording_track_indices().iter().map(|index| {
+        sources.row_data(index.max(0) as usize).map(|value| value.to_string()).unwrap_or_else(|| "off".into())
+    }).collect();
+    (app, tracks)
+}
+
 fn fill_devices(ui: &AppWindow, devices: &Devices, settings: &Settings) {
     let saved = |key: &str| settings.get(key).cloned().unwrap_or(Value::Null);
     let (list, index) = choices(&devices.monitors, &saved("monitor_value"));
@@ -76,6 +147,21 @@ fn fill_devices(ui: &AppWindow, devices: &Devices, settings: &Settings) {
     let (list, index) = choices(&devices.outputs, &saved("desktop_device"));
     ui.set_output_names(names(&list));
     ui.set_output_index(index);
+
+    let app = settings["app_audio"].as_str().unwrap_or("");
+    let tracks: Vec<_> = settings["audio_tracks"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let (apps, sources) = recording_audio_options(devices, app, &tracks);
+    let values = |options: &[(String, Value)]| ModelRc::new(VecModel::from(
+        options.iter().map(|(_, value)| SharedString::from(value.as_str().unwrap_or(""))).collect::<Vec<_>>()
+    ));
+    ui.set_recording_app_labels(names(&apps));
+    ui.set_recording_app_values(values(&apps));
+    ui.set_recording_app_index(audio_option_index(&apps, app));
+    ui.set_recording_track_labels(names(&sources));
+    ui.set_recording_track_values(values(&sources));
+    ui.set_recording_track_indices(ModelRc::new(VecModel::from(
+        (0..config::MAX_TRACKS).map(|index| audio_option_index(&sources, tracks.get(index).copied().unwrap_or("off"))).collect::<Vec<_>>()
+    )));
 }
 const SYNCHRONIZE: u32 = 0x0010_0000;
 
@@ -127,6 +213,26 @@ fn fill_settings(ui: &AppWindow, settings: &Settings) {
     let encoder = text(settings, "encoder");
     ui.set_encoder_index(config::ENCODERS.iter().position(|(label, _)| *label == encoder).unwrap_or(0) as i32);
     ui.set_encoders(ModelRc::new(VecModel::from(labels)));
+    ui.set_hdr_by_encoder(ModelRc::new(VecModel::from(config::ENCODERS.iter()
+        .map(|(label, _)| config::HDR_ENCODERS.contains(label)).collect::<Vec<_>>())));
+    ui.set_record_hdr(config::flag(settings, "hdr"));
+    ui.set_nvenc_preset_index(NVENC_PRESETS.iter().position(|preset| *preset == text(settings, "nvenc_preset")).unwrap_or(2) as i32);
+    let size = (config::int(settings, "width").unwrap_or(1920), config::int(settings, "height").unwrap_or(1080));
+    ui.set_recording_size_index(RECORDING_SIZES.iter().position(|choice| *choice == size).unwrap_or(RECORDING_SIZES.len()) as i32);
+    ui.set_recording_width(size.0.to_string().into());
+    ui.set_recording_height(size.1.to_string().into());
+    let method_index = |key| {
+        let method = config::int(settings, key).unwrap_or(2);
+        CAPTURE_METHODS.iter().position(|choice| *choice == method).unwrap_or(0) as i32
+    };
+    ui.set_display_method_index(method_index("capture_method"));
+    ui.set_window_method_index(method_index("window_method"));
+    ui.set_game_layer(config::flag(settings, "game_layer"));
+    ui.set_guess_fullscreen_games(config::flag(settings, "guess_fullscreen_games"));
+    ui.set_game_audio_index(if config::flag(settings, "game_audio_only") { 1 } else if config::flag(settings, "game_audio_track") { 2 } else { 0 });
+    ui.set_recording_audio_layout_index(i32::from(text(settings, "audio_layout") == "apps"));
+    ui.set_recording_audio_bitrate(text(settings, "audio_bitrate").into());
+    ui.set_recording_mic_bitrate(text(settings, "mic_bitrate").into());
     ui.set_launch_at_login(config::flag(settings, "launch_at_login"));
     ui.set_auto_replay(config::flag(settings, "auto_replay"));
     ui.set_close_to_tray(config::flag(settings, "close_to_tray"));
@@ -206,7 +312,28 @@ fn edited_settings(ui: &AppWindow, current: &Settings, devices: &Devices) -> Set
     settings.insert("record_key".into(), ui.get_record_key().to_string().into());
     settings.insert("ptt_key".into(), ui.get_ptt_key().to_string().into());
     let index = ui.get_encoder_index().max(0) as usize;
-    settings.insert("encoder".into(), config::ENCODERS.get(index).map_or("NVIDIA H.264", |(l, _)| l).into());
+    let encoder = config::ENCODERS.get(index).map_or("NVIDIA H.264", |(label, _)| label);
+    settings.insert("encoder".into(), encoder.into());
+    settings.insert("hdr".into(), (ui.get_record_hdr() && config::HDR_ENCODERS.contains(&encoder)).into());
+    settings.insert("nvenc_preset".into(), NVENC_PRESETS.get(ui.get_nvenc_preset_index().max(0) as usize).copied().unwrap_or("p4").into());
+    let (width, height) = RECORDING_SIZES.get(ui.get_recording_size_index() as usize)
+        .map(|&(width, height)| (width.into(), height.into()))
+        .unwrap_or_else(|| (number(ui.get_recording_width()), number(ui.get_recording_height())));
+    settings.insert("width".into(), width);
+    settings.insert("height".into(), height);
+    for (key, index) in [("capture_method", ui.get_display_method_index()), ("window_method", ui.get_window_method_index())] {
+        settings.insert(key.into(), CAPTURE_METHODS.get(index.max(0) as usize).copied().unwrap_or(2).into());
+    }
+    settings.insert("game_layer".into(), ui.get_game_layer().into());
+    settings.insert("guess_fullscreen_games".into(), ui.get_guess_fullscreen_games().into());
+    settings.insert("game_audio_only".into(), (ui.get_game_audio_index() == 1).into());
+    settings.insert("game_audio_track".into(), (ui.get_game_audio_index() == 2).into());
+    settings.insert("audio_layout".into(), if ui.get_recording_audio_layout_index() == 1 { "apps" } else { "standard" }.into());
+    settings.insert("audio_bitrate".into(), number(ui.get_recording_audio_bitrate()));
+    settings.insert("mic_bitrate".into(), number(ui.get_recording_mic_bitrate()));
+    let (application, tracks) = recording_audio_values(ui);
+    settings.insert("app_audio".into(), application.into());
+    settings.insert("audio_tracks".into(), serde_json::json!(tracks));
     settings.insert("launch_at_login".into(), ui.get_launch_at_login().into());
     settings.insert("auto_replay".into(), ui.get_auto_replay().into());
     settings.insert("close_to_tray".into(), ui.get_close_to_tray().into());
@@ -712,6 +839,24 @@ fn main() -> Result<(), slint::PlatformError> {
             let settings = edited_settings(&ui, &a.settings.lock().unwrap(), &a.devices.lock().unwrap());
             a.send(Command::Apply(settings));
         });
+        let a = app.clone();
+        ui.on_refresh_devices(move || a.send(Command::RefreshDevices));
+        let weak = ui.as_weak();
+        ui.on_recording_size_changed(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(&(width, height)) = RECORDING_SIZES.get(index as usize) {
+                ui.set_recording_width(width.to_string().into());
+                ui.set_recording_height(height.to_string().into());
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_select_recording_track(move |slot, source| {
+            let Some(ui) = weak.upgrade() else { return };
+            let indices = ui.get_recording_track_indices();
+            if (0..indices.row_count() as i32).contains(&slot) && source >= 0 {
+                indices.set_row_data(slot as usize, source);
+            }
+        });
     }
 
     // Engine events to the window, on the UI thread.
@@ -886,8 +1031,14 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
         Event::Devices(found) => {
             let mut devices = app.devices.lock().unwrap();
             *devices = Devices { monitors: items(&found["monitors"]), monitor_property: found["monitor_property"].as_str().map(String::from),
-                                 windows: items(&found["windows"]), mics: items(&found["microphones"]), outputs: items(&found["outputs"]) };
-            fill_devices(ui, &devices, &app.settings.lock().unwrap());
+                                 windows: items(&found["windows"]), mics: items(&found["microphones"]), outputs: items(&found["outputs"]),
+                                 audio_apps: items(&found["audio_apps"]) };
+            // Device refreshes can arrive while the user is editing an audio choice.
+            let (application, tracks) = recording_audio_values(ui);
+            let mut displayed = app.settings.lock().unwrap().clone();
+            displayed.insert("app_audio".into(), application.into());
+            displayed.insert("audio_tracks".into(), serde_json::json!(tracks));
+            fill_devices(ui, &devices, &displayed);
         }
         Event::ShutdownDone(_) => {
             let _ = ui.hide();
@@ -2111,19 +2262,62 @@ fn run_export(ui: &AppWindow, app: &Arc<App>, edit: media::Edit, info: media::In
 }
 
 
+fn check_recording_settings(ui: &AppWindow) {
+    let mut settings = config::defaults();
+    settings.insert("encoder".into(), "NVIDIA AV1".into());
+    settings.insert("hdr".into(), true.into());
+    settings.insert("width".into(), 1800.into());
+    settings.insert("height".into(), 1000.into());
+    settings.insert("nvenc_preset".into(), "p5".into());
+    settings.insert("capture_method".into(), 1.into());
+    settings.insert("window_method".into(), 0.into());
+    settings.insert("game_audio_track".into(), true.into());
+    settings.insert("audio_layout".into(), "apps".into());
+    settings.insert("audio_tracks".into(), serde_json::json!(["mix", "app:Music::music.exe", "app:Saved::saved.exe", "mic", "off", "off"]));
+    settings.insert("app_audio".into(), "Old Music::MUSIC.exe".into());
+    let devices = Devices {
+        audio_apps: vec![
+            ("Music".into(), "Current Music::Music.exe".into()),
+            ("Music window 2".into(), "Other window::music.exe".into()),
+        ],
+        ..Devices::default()
+    };
+    fill_settings(ui, &settings);
+    fill_devices(ui, &devices, &settings);
+    assert_eq!(ui.get_recording_app_labels().row_count(), 2);
+    let edited = edited_settings(ui, &settings, &devices);
+    for key in ["encoder", "hdr", "width", "height", "nvenc_preset", "capture_method", "window_method", "game_audio_track", "audio_layout"] {
+        assert_eq!(edited[key], settings[key], "Recording setting {key}");
+    }
+    assert_eq!(edited["app_audio"], "Current Music::Music.exe");
+    assert_eq!(edited["audio_tracks"], serde_json::json!(["mix", "app:Current Music::Music.exe", "app:Saved::saved.exe", "mic", "off", "off"]));
+    config::validate(&edited).unwrap();
+
+    ui.set_encoder_index(0);
+    ui.set_recording_size_index(1);
+    let compatible = edited_settings(ui, &settings, &devices);
+    assert_eq!(compatible["hdr"], false);
+    assert_eq!((compatible["width"].as_i64(), compatible["height"].as_i64()), (Some(2560), Some(1440)));
+    println!("PASS advanced recording settings round-trip");
+}
+
 /// `clipnest --ui-check`: drives the editor without a screen. The software renderer draws it, synthetic mouse and
 /// key events act on it, and a generated HDR test clip is opened, all in a throwaway data folder. No engine, recorder
 /// or user data is involved, so it is safe while the user records. Prints PASS/FAIL per check; exits 1 on a failure.
 fn ui_check() -> Result<(), slint::PlatformError> {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
-    let ffmpeg_folder = media::chosen_folder(&config::data_dir());
+    let platform = offscreen()?;
+    let ui = AppWindow::new()?;
+    check_recording_settings(&ui);
+    let ffmpeg_folder = std::env::var_os("CLIPNEST_DATA").filter(|path| !path.is_empty())
+        .map(|path| media::chosen_folder(std::path::Path::new(&path))).unwrap_or_default();
     let Ok((ffmpeg, ffprobe)) = media::tools_path(&ffmpeg_folder) else {
         println!("SKIP: FFmpeg was not found");
         return Ok(());
     };
-    let data = std::env::temp_dir().join(format!("clipnest-ui-check-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
-    let _ = std::fs::create_dir_all(&data);
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    let data = std::env::temp_dir().join(format!("clipnest-ui-check-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&data).map_err(|error| slint::PlatformError::Other(error.to_string()))?;
     std::env::set_var("CLIPNEST_DATA", &data); // every read and write below stays in the throwaway folder
     let _ = std::fs::write(data.join("editor.json"), serde_json::json!({"ffmpeg_folder": ffmpeg_folder}).to_string());
     let clip = data.join("Test_2026-12-20_10-00-00_1.mkv");
@@ -2139,8 +2333,6 @@ fn ui_check() -> Result<(), slint::PlatformError> {
         }
     }
 
-    let platform = offscreen()?;
-    let ui = AppWindow::new()?;
     let _toast = Toast::new()?;
     let window = platform.0.borrow()[0].clone();
     CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());

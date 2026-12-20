@@ -9,5 +9,6 @@ fn editor_drag_crop_frame_keys_and_hdr_choice_work() {
     println!("{report}");
     assert!(output.status.success(), "{report}\n{}", String::from_utf8_lossy(&output.stderr));
     assert!(!report.contains("FAIL"), "{report}");
-    assert!(report.contains("PASS") || report.contains("SKIP"), "{report}");
+    assert!(report.contains("PASS advanced recording settings round-trip"), "{report}");
+    assert!(report.contains("PASS the clip opens in the editor") || report.contains("SKIP"), "{report}");
 }
