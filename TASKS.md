@@ -20,6 +20,7 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
   frame step (buttons and Left/Right keys), recent clips (editor.json "recent", shared with Python).
 
 ## Codex: engine, clip tools, tests, packaging
+- [codex] Keep the OBS runtime and default clip output of disposable CLIPNEST_DATA sessions inside their own data folder.
 - [x] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.
 - [x] Port the Python tests' behaviour (phase 6): go through `ClipNest\tests`, add Rust tests for behaviour not yet covered.
 - [x] Real-OBS check script (example or ignored test) for host Initialize/replay/save/shutdown in a throwaway data folder. Run only when the user says they are not playing.
