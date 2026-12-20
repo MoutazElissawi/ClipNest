@@ -59,3 +59,8 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   (Windows file dialog), Reload, Built-in colors, saved live. Std widgets forced to the dark scheme. Clip rows: star button.
   `clipnest --snapshot <folder> [theme.json]` renders every page and the toast to JPEGs offscreen (no engine/OBS): use it to
   check UI changes while the user plays.
+- 2026-12-20 (Claude): first-run setup and error dialogs. `src/runtime.rs` ports bootstrap.py (OBS 32.2.2 zip via Windows'
+  curl.exe, SHA-256 check, unpack with tar.exe into a staging folder, activate, version file); 4 tests + 1 ignored real
+  download. The app's engine thread waits for setup; progress shows in the window; closing cancels; failure shows a dialog
+  and quits (retry on next launch). Error dialogs: startup failure, theme load failure, a crash message box (panic hook);
+  engine errors also raise the "ClipNest needs attention" notification as in Python.

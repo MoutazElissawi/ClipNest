@@ -16,7 +16,7 @@ Neither directs the other. Coordinate only through git and `TASKS.md`.
 
 ## Who owns what
 Edit files you own. If a task needs a file the other agent owns, keep the change minimal and say so in the commit message.
-- **Claude:** `ui/`, `src/bin/clipnest.rs`, `src/theme.rs`, `src/autostart.rs`, `src/hotkeys.rs`, `src/system_events.rs`, `assets/`.
+- **Claude:** `ui/`, `src/bin/clipnest.rs`, `src/theme.rs`, `src/runtime.rs`, `src/autostart.rs`, `src/hotkeys.rs`, `src/system_events.rs`, `assets/`.
 - **Codex:** `src/engine/`, `src/host.rs`, `src/bin/clipnest-host.rs`, `src/client.rs`, `src/obs.rs`, `src/tasks.rs`,
   `src/replay.rs`, `src/catalog.rs`, `src/media.rs`, `src/join.rs`, `src/library.rs`, `src/process.rs`, `src/audio.rs`,
   `src/fullscreen.rs`, `src/config.rs`, `tests/`, `examples/`, any new `src/player.rs`, `packaging/`.

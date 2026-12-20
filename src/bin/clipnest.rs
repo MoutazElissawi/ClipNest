@@ -11,14 +11,14 @@ use clipnest::config::{self, Settings};
 use clipnest::engine::{Command, Engine, Event, Paths, AUTO_START_RETRIES, DESKTOP, MIC};
 use clipnest::hotkeys::Hotkeys;
 use clipnest::system_events::SystemEvents;
-use clipnest::{autostart, library, theme};
+use clipnest::{autostart, library, runtime, theme};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::TrayIconBuilder;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, MessageBoxW, MB_ICONINFORMATION, SM_CXSCREEN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, SM_CXSCREEN};
 
 slint::include_modules!();
 
@@ -479,6 +479,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let data = config::data_dir();
     let _ = std::fs::create_dir_all(&data);
     log_to_file(&data);
+    // A crash shows a message instead of the window vanishing; the default hook still writes it to the log.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        message_box("ClipNest error", r"ClipNest hit an internal error and has to close. Details are in %LOCALAPPDATA%\ClipNest\clipnest-rs.log.", MB_ICONERROR);
+    }));
     if another_clipnest_running() {
         unsafe {
             MessageBoxW(std::ptr::null_mut(), wide("ClipNest is already running. Use its tray icon, or close it before starting this copy.").as_ptr(),
@@ -496,9 +502,22 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut paths = Paths::standard();
     paths.data = data.clone();
     let (engine, commands) = Engine::new(settings.clone(), paths, events);
-    std::thread::Builder::new().name("ClipNest engine".into()).spawn(move || engine.run()).expect("engine thread");
+    let runtime_ready = runtime::is_ready(&config::engine_dir());
+    let (setup_done, setup_result) = channel::<bool>();
+    std::thread::Builder::new().name("ClipNest engine".into()).spawn(move || {
+        // Commands queue up meanwhile (auto start, hotkeys); they run once the runtime is in place.
+        if runtime_ready || setup_result.recv().unwrap_or(false) {
+            engine.run();
+        }
+    }).expect("engine thread");
 
-    let ui = AppWindow::new()?;
+    let ui = match AppWindow::new() {
+        Ok(ui) => ui,
+        Err(error) => {
+            message_box("Startup error", &format!("ClipNest could not open its window: {error}"), MB_ICONERROR);
+            return Err(error);
+        }
+    };
     let toast = Toast::new()?;
     CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());
     fill_settings(&ui, &settings);
@@ -713,6 +732,11 @@ fn main() -> Result<(), slint::PlatformError> {
             if config::flag(&a.settings.lock().unwrap(), "close_to_tray") {
                 return slint::CloseRequestResponse::HideWindow;
             }
+            // During setup the engine is not running yet: closing cancels the download, and setup then quits.
+            if SETUP_RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+                SETUP_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             if let Some(ui) = weak.upgrade() {
                 ui.set_status("Finishing recordings and closing the recorder...".into());
             }
@@ -721,8 +745,12 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    if !startup {
+    // First-time setup shows its progress in the window, even when Windows started ClipNest at sign-in.
+    if !startup || !runtime_ready {
         ui.show()?;
+    }
+    if !runtime_ready {
+        start_runtime_setup(&ui, data.clone(), setup_done);
     }
     refresh_clips(ui.as_weak(), text(&settings, "output"));
     slint::run_event_loop_until_quit()?;
@@ -772,6 +800,11 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
         }
         Event::Error(text) => {
             eprintln!("Error: {text}");
+            // As the Python window's show_error: errors also notify, except the two that bring their own notification.
+            let lower = text.to_lowercase();
+            if !lower.contains("stopped with error") && !lower.contains("native recorder connection lost") {
+                apply_event(ui, toast, app, Event::Notification { title: "ClipNest needs attention".into(), detail: text.clone(), tone: "error".into() });
+            }
             ui.set_message(text.into());
             ui.set_message_error(true);
         }
@@ -941,6 +974,7 @@ fn select_theme(ui: &AppWindow, toast: &Toast, app: &Arc<App>, file: &str) {
         if let Err(error) = theme::load(std::path::Path::new(file)) {
             ui.set_message(format!("Theme not loaded: {error}").into());
             ui.set_message_error(true);
+            message_box("Theme could not be loaded", &error, MB_ICONWARNING);
             return;
         }
     }
@@ -1057,4 +1091,53 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
         save(&toast_window, 380, 76, &format!("{look}-toast.jpg"));
     }
     Ok(())
+}
+
+
+fn message_box(title: &str, text: &str, icon: u32) {
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), icon) };
+}
+
+static SETUP_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SETUP_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Downloads the recorder runtime in the background, with progress in the window. The engine starts when it is
+/// ready; a failure explains itself and closes ClipNest, which retries on the next launch (as bootstrap.py did).
+fn start_runtime_setup(ui: &AppWindow, data: std::path::PathBuf, done: Sender<bool>) {
+    SETUP_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.set_status("Preparing the recorder runtime. Internet is needed once; existing OBS installations are not changed.".into());
+    let weak = ui.as_weak();
+    std::thread::Builder::new().name("ClipNest setup".into()).spawn(move || {
+        let progress_ui = weak.clone();
+        let progress = move |line: String| {
+            eprintln!("Setup: {line}");
+            let weak = progress_ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_message(line.into());
+                    ui.set_message_error(false);
+                }
+            });
+        };
+        let result = runtime::setup(&data, &config::engine_dir(), &progress, &SETUP_CANCEL);
+        SETUP_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = done.send(result.is_ok());
+        let _ = slint::invoke_from_event_loop(move || match result {
+            Ok(()) => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_status("Recorder offline. Start the engine to begin.".into());
+                }
+            }
+            Err(error) if SETUP_CANCEL.load(std::sync::atomic::Ordering::SeqCst) => {
+                eprintln!("Setup cancelled: {error}");
+                let _ = slint::quit_event_loop();
+            }
+            Err(error) => {
+                eprintln!("First setup failed: {error}");
+                message_box("ClipNest setup failed", &format!("The recorder runtime could not be prepared: {error}\n\n\
+                    Check your connection and launch ClipNest to retry. Details are in %LOCALAPPDATA%\\ClipNest\\clipnest-rs.log."), MB_ICONERROR);
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }).expect("setup thread");
 }

@@ -9,7 +9,7 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [ ] Frosted glass window look and its tint slider (Python's ui_theme "glass"); not ported yet.
 - [ ] Theme fonts other than the built-in Sora: Slint has no public runtime font loading in 1.19, so they fall back to the system font with a note.
 - [ ] Tag editing and Combine in the Clips page.
-- [ ] First-run setup and error dialogs.
+- [x] First-run setup and error dialogs. (Real download not yet run: `cargo test --lib runtime::tests::real_download -- --ignored` when the user is not playing.)
 - [ ] Editor UI (phase 5): timeline, trim handles, per-track audio, export presets. Uses Codex's player module.
 
 ## Codex: engine, clip tools, tests, packaging
