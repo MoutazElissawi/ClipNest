@@ -17,7 +17,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 | 2 | Recorder engine: replay, saves/journal, hotkeys, catalogue, recovery, system events | 8-12 h | Code done, unit-tested. Not yet run against real OBS. |
 | 3 | Clip tools: export, combine, probe, thumbnails, library, tags | 2-4 h | Code done, unit-tested; export args verified identical to Python. |
 | 4 | Slint UI: Capture, Clips/gallery, Settings, tray, notifications, themes | 12-20 h | Builds (20:00): `ui/app.slint` + `bin/clipnest.rs` with Capture, Clips list (thumbnails shared with DATA/thumbnails, game filter, search, favourites-only from clips.sqlite3), Settings (capture target, display/window/mic/desktop pickers from the recorder's device lists, replay mode, encoder, fps, bitrate, shortcuts, startup options), tray menu, toasts, hotkeys, PTT, system events, autostart (installed copy only), single-instance guard, CLIPNEST_DATA test folder. Never launched yet (user playing). Missing: notification/appearance settings + toast corner, Dial theme, tag editing/favourite toggle/combine/delete-with-undo UI, first-run setup, error dialogs. |
-| 5 | Editor with video playback and trimming | 6-10 h | Not started |
+| 5 | Editor with video playback and trimming | 6-10 h | FFmpeg preview backend ready for editor integration. It decodes scaled RGBA frames on demand and cancels obsolete seeks. |
 | 6 | Port the Python tests' behaviour, installer, release | 5-8 h | 54 Rust tests so far |
 
 ## Module map (src/)
@@ -37,6 +37,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 - `join.rs` combine + thumbnails (sha256 cache key) + waveform. `library.rs` scan, tags/favourites in DATA/clips.sqlite3
   (`clip_key` verified identical to Python on a real clip, so the user's 24 annotated clips carry over), storage, exports list.
 - `process.rs` child processes with timeout/cancel, no console window.
+- `player.rs` editor preview worker for polling the latest requested frame. It scales and optionally tone maps in FFmpeg.
 
 ## Findings to tell the user
 - Python bug: `library_filter` builds clip keys from scandir stats, whose st_ino is always 0 on Windows, so the full-library
@@ -47,7 +48,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
    hotkeys, system events, autostart. Design decision pending: current Classic/Dial look vs one of the 2026-12-15 concepts.
 2. Real-OBS checks when the user is not playing: host Initialize/replay/save/shutdown in a throwaway LOCALAPPDATA,
    then the engine end to end.
-3. Phase 5 editor playback (needs a player: libmpv or ffmpeg-decoded frames into Slint images).
+3. Phase 5 editor UI integration with the FFmpeg preview worker.
 
 - 2026-12-20 (Claude): Clips favourite toggle (in place, keeps thumbnails) and delete with a 6 s Undo bar; the file goes to the Recycle Bin (SHFileOperationW) when the window ends. Built and unit tests pass; not run in the live app yet (would start OBS).
 - 2026-12-20 (Claude): notification settings (show, corner, seconds) wired; toasts sit in the chosen corner of the work area, 2-10 s, errors at least 6 s, like Python. A failed Recycle Bin move shows in the window's message line.

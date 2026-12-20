@@ -11,7 +11,7 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [ ] Editor UI (phase 5): timeline, trim handles, per-track audio, export presets. Uses Codex's player module.
 
 ## Codex: engine, clip tools, tests, packaging
-- [codex] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.
+- [x] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.
 - [ ] Port the Python tests' behaviour (phase 6): go through `ClipNest\tests`, add Rust tests for behaviour not yet covered.
 - [ ] Real-OBS check script (example or ignored test) for host Initialize/replay/save/shutdown in a throwaway data folder. Run only when the user says they are not playing.
 - [ ] Installer for the Rust build in `packaging/` (Inno Setup, like the Python one), installing beside or replacing ClipNest 2.4.3 only after the user approves.

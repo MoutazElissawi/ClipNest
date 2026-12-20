@@ -13,6 +13,7 @@ pub mod join;
 pub mod library;
 pub mod media;
 pub mod obs;
+pub mod player;
 pub mod process;
 pub mod replay;
 pub mod system_events;

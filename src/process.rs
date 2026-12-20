@@ -15,23 +15,28 @@ pub enum RunError {
     Failed(String),
 }
 
-pub struct Output {
+pub struct Output<T = String> {
     pub code: i32,
-    pub stdout: String,
+    pub stdout: T,
     pub stderr: String,
 }
 
-fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = pipe.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
+        bytes
     })
 }
 
 /// Runs `args[0]` with the rest as arguments. Both pipes are read on their own threads,
 /// so a large ffprobe listing cannot fill a pipe and stall the child.
 pub fn run(args: &[String], timeout: Duration, cancel: Option<&AtomicBool>) -> Result<Output, RunError> {
+    let Output { code, stdout, stderr } = run_bytes(args, timeout, cancel)?;
+    Ok(Output { code, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr })
+}
+
+pub(crate) fn run_bytes(args: &[String], timeout: Duration, cancel: Option<&AtomicBool>) -> Result<Output<Vec<u8>>, RunError> {
     let cancelled = || cancel.is_some_and(|c| c.load(Ordering::SeqCst));
     if cancelled() {
         return Err(RunError::Cancelled);
@@ -51,7 +56,9 @@ pub fn run(args: &[String], timeout: Duration, cancel: Option<&AtomicBool>) -> R
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                return Ok(Output { code: status.code().unwrap_or(-1), stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() });
+                let stdout = stdout.join().unwrap_or_default();
+                let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+                return Ok(Output { code: status.code().unwrap_or(-1), stdout, stderr });
             }
             Ok(None) => {}
             Err(e) => return Err(RunError::Failed(e.to_string())),

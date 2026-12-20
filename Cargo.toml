@@ -31,7 +31,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 slint = "1.19.1"
 tray-icon = "0.28.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [profile.release]
 lto = "thin"
