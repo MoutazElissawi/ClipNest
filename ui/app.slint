@@ -457,6 +457,7 @@ export component AppWindow inherits Window {
     in-out property <string> query;
     in-out property <bool> favourites-only;
     in property <string> storage-line;
+    in property <string> storage-warning;
 
     // The Dial layout (from the theme file) and what its Capture page shows.
     in property <bool> dial;
@@ -476,6 +477,8 @@ export component AppWindow inherits Window {
     in-out property <string> fps;
     in-out property <string> bitrate;
     in-out property <string> output;
+    in-out property <string> storage-limit;
+    in property <string> ffmpeg-folder;
     in-out property <string> replay-key;
     in-out property <string> record-key;
     in-out property <string> ptt-key;
@@ -583,6 +586,8 @@ export component AppWindow inherits Window {
     callback mic-gain-changed(int);
     callback capture-switched(int);
     callback refresh-devices();
+    callback choose-ffmpeg-folder();
+    callback clear-ffmpeg-folder();
     callback recording-size-changed(int);
     callback select-recording-track(int, int);
     callback refresh-clips();
@@ -656,6 +661,7 @@ export component AppWindow inherits Window {
                 }
                 if !root.dial: Rectangle { }
                 Text { text: root.storage-line; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
+                if root.storage-warning != "": Text { text: root.storage-warning; color: Palette.recording-edge; font-size: 12px; wrap: word-wrap; }
             }
         }
 
@@ -1144,6 +1150,7 @@ export component AppWindow inherits Window {
                                 padding: 20px;
                                 spacing: 10px;
                                 HorizontalLayout { spacing: 12px; Text { text: "Clips folder"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.output; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Library limit (GB, advisory)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.storage-limit; placeholder-text: "0 for no limit"; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Capture"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Games only", "Display", "All displays", "Window", "Game"]; current-index <=> root.capture-index; } }
                                 if root.capture-index == 1: HorizontalLayout { spacing: 12px; Text { text: "Display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.monitor-names; current-index <=> root.monitor-index; } }
                                 if root.capture-index >= 3: HorizontalLayout { spacing: 12px; Text { text: "Window"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.window-names; current-index <=> root.window-index; } }
@@ -1253,6 +1260,24 @@ export component AppWindow inherits Window {
                                     ActionButton { text: "Load theme"; min-width: 130px; clicked => { root.load-theme(); } }
                                     ActionButton { text: "Reload"; min-width: 100px; clicked => { root.reload-theme(); } }
                                     ActionButton { text: "Built-in colors"; min-width: 150px; clicked => { root.builtin-theme(); } }
+                                }
+                            }
+                        }
+                        Card {
+                            max-width: 760px;
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { text: "FFmpeg folder"; color: Palette.muted; width: 180px; }
+                                    Text { text: root.ffmpeg-folder == "" ? "Automatic (bundled tools or PATH)" : root.ffmpeg-folder; color: Palette.text; wrap: word-wrap; }
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 10px;
+                                    ActionButton { text: "Choose FFmpeg folder"; min-width: 155px; enabled: !root.exporting && !root.combining && !root.playing; clicked => { root.choose-ffmpeg-folder(); } }
+                                    if root.ffmpeg-folder != "": ActionButton { text: "Use automatic"; min-width: 125px; enabled: !root.exporting && !root.combining && !root.playing; clicked => { root.clear-ffmpeg-folder(); } }
                                 }
                             }
                         }

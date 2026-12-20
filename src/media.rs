@@ -28,6 +28,16 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 type R<T> = Result<T, String>;
 
+/// Both tools must be present in the same explicitly selected folder.
+pub fn tools_in(folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (ffmpeg, ffprobe) = (folder.join("ffmpeg.exe"), folder.join("ffprobe.exe"));
+    if ffmpeg.is_file() && ffprobe.is_file() {
+        Some((std::path::absolute(&ffmpeg).unwrap_or(ffmpeg), std::path::absolute(&ffprobe).unwrap_or(ffprobe)))
+    } else {
+        None
+    }
+}
+
 /// (ffmpeg, ffprobe): from the chosen folder, else ClipNest's bundled tools/ffmpeg, else PATH.
 pub fn tools_path(folder: &str) -> Result<(PathBuf, PathBuf), String> {
     let mut folders: Vec<PathBuf> = Vec::new();
@@ -40,9 +50,8 @@ pub fn tools_path(folder: &str) -> Result<(PathBuf, PathBuf), String> {
         }
     }
     for base in &folders {
-        let (ffmpeg, ffprobe) = (base.join("ffmpeg.exe"), base.join("ffprobe.exe"));
-        if ffmpeg.is_file() && ffprobe.is_file() {
-            return Ok((std::path::absolute(&ffmpeg).unwrap_or(ffmpeg), std::path::absolute(&ffprobe).unwrap_or(ffprobe)));
+        if let Some(tools) = tools_in(base) {
+            return Ok(tools);
         }
     }
     if folder.is_empty() {
@@ -50,7 +59,7 @@ pub fn tools_path(folder: &str) -> Result<(PathBuf, PathBuf), String> {
             return Ok((ffmpeg, ffprobe));
         }
     }
-    Err("Choose a folder containing both ffmpeg.exe and ffprobe.exe using File → FFmpeg folder. Recording does not require these editor tools.".into())
+    Err("Choose a folder containing both ffmpeg.exe and ffprobe.exe in Settings under FFmpeg folder.".into())
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {

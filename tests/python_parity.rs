@@ -111,6 +111,30 @@ fn storage_counts_finished_clips_and_reports_recovery_cache_separately() {
 }
 
 #[test]
+fn clip_limit_is_advisory_and_independent_of_low_disk_space() {
+    let storage = library::Storage {
+        bytes: 2_000_000_000, count: 8, free: Some(9_000_000_000),
+        capacity: Some(100_000_000_000), errors: vec![], cache: 8_000_000_000,
+    };
+    let at_limit = storage.warning(2.0);
+    assert!(at_limit.contains("Low disk space"));
+    assert!(at_limit.contains("Library limit reached"));
+    assert!(at_limit.contains("recording remains enabled"));
+    assert!(!storage.warning(3.0).contains("Library limit reached"));
+    assert!(!storage.warning(0.0).contains("Library limit reached"));
+}
+
+#[test]
+fn selected_ffmpeg_folder_must_contain_both_tools() {
+    let root = Scratch::new();
+    assert!(media::tools_in(&root.0).is_none());
+    let ffmpeg = root.write("ffmpeg.exe", b"fixture");
+    assert!(media::tools_in(&root.0).is_none());
+    let ffprobe = root.write("ffprobe.exe", b"fixture");
+    assert_eq!(media::tools_in(&root.0), Some((ffmpeg, ffprobe)));
+}
+
+#[test]
 fn classic_is_the_default_but_existing_continuous_settings_survive() {
     let root = Scratch::new();
     let mut settings = config::defaults();

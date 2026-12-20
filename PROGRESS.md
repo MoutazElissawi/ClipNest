@@ -41,6 +41,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 - `packaging/` builds the side-by-side Inno Setup preview with a private OBS runtime. Installation awaits user approval.
 - Disposable `CLIPNEST_DATA` sessions keep their runtime in `engine` and their default output in `clips` under that data folder. A subprocess regression test verifies both paths.
 - Slint Settings now exposes recording resolution, HDR, NVIDIA effort, display and window methods, game capture options, audio bitrates, and per-app track routing. The headless UI check verifies settings round-trip, device choices, and the HDR encoder guard.
+- Settings can choose FFmpeg and FFprobe together or restore automatic tool discovery. The library limit is advisory. The clip scan reports the limit, replay-cache usage, and independent low-space and quota warnings.
 - The Python backend regression port covers clip archiving, storage accounting, saved defaults and migrations, libobs ABI, pipe events and errors, session lock, late saves, export formats and track mutes, combine cancellation, and continuous replay rollover and recovery. The FFmpeg checks use generated media. Python Qt-specific tests still refer to the shipping UI, and live recorder checks are deferred separately.
 
 ## Findings to tell the user

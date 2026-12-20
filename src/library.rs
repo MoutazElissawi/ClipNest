@@ -209,6 +209,19 @@ pub struct Storage {
     pub cache: u64,
 }
 
+impl Storage {
+    /// The advisory limit counts completed clips, separately from the available disk space.
+    pub fn warning(&self, limit_gb: f64) -> String {
+        const GB: u64 = 1_000_000_000;
+        [
+            self.free.is_some_and(|free| free < 10 * GB).then_some("Low disk space: less than 10 GB free."),
+            (limit_gb > 0.0 && self.bytes as f64 >= limit_gb * GB as f64)
+                .then_some("Library limit reached. Move or delete clips to free space; recording remains enabled."),
+            (!self.errors.is_empty()).then_some("Some folders could not be read; usage may be incomplete."),
+        ].into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
+}
+
 pub fn storage_usage(root: &Path, cancel: &AtomicBool) -> Option<Storage> {
     let mut errors = Vec::new();
     let files = media_files(root, cancel, &MEDIA, &[], &mut errors);

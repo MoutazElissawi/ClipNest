@@ -203,6 +203,7 @@ fn size_text(bytes: u64) -> String {
 
 fn fill_settings(ui: &AppWindow, settings: &Settings) {
     ui.set_output(text(settings, "output").into());
+    ui.set_storage_limit(text(settings, "storage_limit_gb").into());
     ui.set_replay_seconds(text(settings, "replay_seconds").into());
     ui.set_fps(text(settings, "fps").into());
     ui.set_bitrate(text(settings, "bitrate").into());
@@ -305,6 +306,10 @@ fn edited_settings(ui: &AppWindow, current: &Settings, devices: &Devices) -> Set
     settings.insert("replay_mode".into(), REPLAY_MODES.get(ui.get_replay_mode_index().max(0) as usize).copied().unwrap_or("classic").into());
     let number = |value: SharedString| value.trim().parse::<i64>().map(Value::from).unwrap_or_else(|_| Value::from(value.to_string()));
     settings.insert("output".into(), ui.get_output().to_string().into());
+    let storage_limit = ui.get_storage_limit();
+    let quota = storage_limit.trim().parse::<f64>().ok().filter(|quota| quota.is_finite())
+        .map(Value::from).unwrap_or_else(|| Value::from(storage_limit.to_string()));
+    settings.insert("storage_limit_gb".into(), quota);
     settings.insert("replay_seconds".into(), number(ui.get_replay_seconds()));
     settings.insert("fps".into(), number(ui.get_fps()));
     settings.insert("bitrate".into(), number(ui.get_bitrate()));
@@ -371,7 +376,14 @@ impl App {
 }
 
 /// Rescans the clips folder in the background, reading tags and favourites from the shared database.
-fn refresh_clips(ui: slint::Weak<AppWindow>, output: String) {
+fn refresh_clips(ui: slint::Weak<AppWindow>, settings: &Settings) {
+    let output = text(settings, "output");
+    let quota = settings["storage_limit_gb"].as_f64().unwrap_or(0.0);
+    let scan = CLIP_SCAN.with(|generation| {
+        let next = generation.get().wrapping_add(1);
+        generation.set(next);
+        next
+    });
     std::thread::spawn(move || {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let root = std::path::PathBuf::from(&output);
@@ -388,14 +400,21 @@ fn refresh_clips(ui: slint::Weak<AppWindow>, output: String) {
         }
         let storage = library::storage_usage(&root, &cancel);
         let space = storage.as_ref().and_then(|s| s.free.zip(s.capacity));
-        let storage_line = storage.map(|s| format!("{} clips · {}{}", s.count, size_text(s.bytes),
-            s.free.map(|f| format!(" · {} free", size_text(f))).unwrap_or_default())).unwrap_or_default();
+        let warning = storage.as_ref().map(|s| s.warning(quota)).unwrap_or_default();
+        let storage_line = storage.map(|s| {
+            let limit = if quota > 0.0 { format!(" / {quota} GB limit") } else { String::new() };
+            let free = s.free.map(|bytes| format!(" · {} free", size_text(bytes))).unwrap_or_default();
+            let cache = if s.cache > 0 { format!(" · {} replay cache", size_text(s.cache)) } else { String::new() };
+            format!("{} clips · {}{limit}{free}{cache}", s.count, size_text(s.bytes))
+        }).unwrap_or_default();
         let _ = slint::invoke_from_event_loop(move || {
+            if !CLIP_SCAN.with(|generation| generation.get() == scan) { return }
             let Some(ui) = ui.upgrade() else { return };
             SELECTED.with(|s| s.borrow_mut().retain(|p| clips.iter().any(|c| &c.path == p)));
             ui.set_selected_count(SELECTED.with(|s| s.borrow().len()) as i32);
             ALL_CLIPS.with(|all| *all.borrow_mut() = (clips, truncated));
             ui.set_storage_line(storage_line.into());
+            ui.set_storage_warning(warning.into());
             match space {
                 Some((free, capacity)) if capacity > 0 => {
                     ui.set_free_space(format!("{} GB", thousands((free as f64 / 1024f64.powi(3)).round() as i64)).into());
@@ -535,6 +554,7 @@ fn recycle(path: &std::path::Path) -> Result<(), String> {
 
 thread_local! {
     static ALL_CLIPS: std::cell::RefCell<(Vec<library::Clip>, bool)> = std::cell::RefCell::new((Vec::new(), false));
+    static CLIP_SCAN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Thumbnails for the newest clips only; the rest stay blank until a gallery view pages them in.
@@ -657,6 +677,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let toast = Toast::new()?;
     CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());
     fill_settings(&ui, &settings);
+    ui.set_ffmpeg_folder(media::chosen_folder(&data).into());
     let _ = show_theme(&ui, &toast, &text(&settings, "theme_file"));
 
     let hotkey_commands = commands.clone();
@@ -704,7 +725,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         let weak = ui.as_weak();
         let a = app.clone();
-        ui.on_refresh_clips(move || refresh_clips(weak.clone(), text(&a.settings.lock().unwrap(), "output")));
+        ui.on_refresh_clips(move || refresh_clips(weak.clone(), &a.settings.lock().unwrap()));
         let weak = ui.as_weak();
         ui.on_filter_clips(move || {
             if let Some(ui) = weak.upgrade() {
@@ -830,7 +851,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             PENDING.with(|p| p.borrow_mut().take());
             ui.set_pending_delete("".into());
-            refresh_clips(weak.clone(), text(&a.settings.lock().unwrap(), "output"));
+            refresh_clips(weak.clone(), &a.settings.lock().unwrap());
         });
         let weak = ui.as_weak();
         let a = app.clone();
@@ -841,6 +862,20 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         let a = app.clone();
         ui.on_refresh_devices(move || a.send(Command::RefreshDevices));
+        let weak = ui.as_weak();
+        let a = app.clone();
+        ui.on_choose_ffmpeg_folder(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(folder) = choose_folder_dialog("Choose the folder containing FFmpeg and FFprobe") {
+                apply_ffmpeg_folder(&ui, &a, Some(&folder));
+            }
+        });
+        let weak = ui.as_weak();
+        let a = app.clone();
+        ui.on_clear_ffmpeg_folder(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            apply_ffmpeg_folder(&ui, &a, None);
+        });
         let weak = ui.as_weak();
         ui.on_recording_size_changed(move |index| {
             let Some(ui) = weak.upgrade() else { return };
@@ -942,7 +977,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if !runtime_ready {
         start_runtime_setup(&ui, data.clone(), setup_done);
     }
-    refresh_clips(ui.as_weak(), text(&settings, "output"));
+    refresh_clips(ui.as_weak(), &settings);
     slint::run_event_loop_until_quit()?;
     drop(tray);
     app.hotkeys.lock().unwrap().close();
@@ -1014,11 +1049,14 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             ui.set_mic_level(levels.get(MIC).and_then(Value::as_f64).unwrap_or(0.0) as f32);
             ui.set_desktop_level(levels.get(DESKTOP).and_then(Value::as_f64).unwrap_or(0.0) as f32);
         }
-        Event::Saved(_) => refresh_clips(ui.as_weak(), text(&app.settings.lock().unwrap(), "output")),
+        Event::Saved(_) => refresh_clips(ui.as_weak(), &app.settings.lock().unwrap()),
         Event::Applied(settings) => {
-            *app.settings.lock().unwrap() = settings.clone();
+            let previous = std::mem::replace(&mut *app.settings.lock().unwrap(), settings.clone());
             fill_settings(ui, &settings);
             fill_devices(ui, &app.devices.lock().unwrap(), &settings);
+            if previous.get("output") != settings.get("output") || previous.get("storage_limit_gb") != settings.get("storage_limit_gb") {
+                refresh_clips(ui.as_weak(), &settings);
+            }
             if let Err(e) = app.configure_hotkeys() {
                 ui.set_message(e.into());
                 ui.set_message_error(true);
@@ -1608,6 +1646,39 @@ fn choose_folder_dialog(title: &str) -> Option<std::path::PathBuf> {
     unsafe { CoTaskMemFree(list as _) };
     let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
     ok.then(|| std::path::PathBuf::from(String::from_utf16_lossy(&path[..end])))
+}
+
+fn apply_ffmpeg_folder(ui: &AppWindow, app: &App, folder: Option<&std::path::Path>) {
+    if ui.get_exporting() || ui.get_combining() || ui.get_playing() {
+        ui.set_message("Wait for the current clip operation to finish before changing FFmpeg.".into());
+        ui.set_message_error(true);
+        return;
+    }
+    if folder.is_some_and(|path| media::tools_in(path).is_none()) {
+        ui.set_message("Choose a folder containing both ffmpeg.exe and ffprobe.exe.".into());
+        ui.set_message_error(true);
+        return;
+    }
+    let data = config::data_dir();
+    let mut prefs = editor::read_prefs(&data);
+    let selected = folder.map(|path| path.display().to_string()).unwrap_or_default();
+    if folder.is_some() {
+        prefs.insert("ffmpeg_folder".into(), selected.clone().into());
+    } else {
+        prefs.remove("ffmpeg_folder");
+    }
+    match editor::write_prefs(&data, &prefs) {
+        Ok(()) => {
+            ui.set_ffmpeg_folder(selected.into());
+            ui.set_message("FFmpeg preference saved.".into());
+            ui.set_message_error(false);
+            refresh_clips(ui.as_weak(), &app.settings.lock().unwrap());
+        }
+        Err(error) => {
+            ui.set_message(format!("Could not save the FFmpeg folder: {error}").into());
+            ui.set_message_error(true);
+        }
+    }
 }
 
 fn ask_yes_no(title: &str, text: &str) -> bool {
@@ -2275,6 +2346,7 @@ fn check_recording_settings(ui: &AppWindow) {
     settings.insert("audio_layout".into(), "apps".into());
     settings.insert("audio_tracks".into(), serde_json::json!(["mix", "app:Music::music.exe", "app:Saved::saved.exe", "mic", "off", "off"]));
     settings.insert("app_audio".into(), "Old Music::MUSIC.exe".into());
+    settings.insert("storage_limit_gb".into(), 2.5.into());
     let devices = Devices {
         audio_apps: vec![
             ("Music".into(), "Current Music::Music.exe".into()),
@@ -2290,6 +2362,7 @@ fn check_recording_settings(ui: &AppWindow) {
         assert_eq!(edited[key], settings[key], "Recording setting {key}");
     }
     assert_eq!(edited["app_audio"], "Current Music::Music.exe");
+    assert_eq!(edited["storage_limit_gb"], 2.5);
     assert_eq!(edited["audio_tracks"], serde_json::json!(["mix", "app:Current Music::Music.exe", "app:Saved::saved.exe", "mic", "off", "off"]));
     config::validate(&edited).unwrap();
 
