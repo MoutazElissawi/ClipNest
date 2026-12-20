@@ -19,6 +19,14 @@ export struct TrackRow {
     title: string,
     include: bool,
     gain: int,
+    // Muted parts on this track.
+    muted: int,
+}
+
+// A part of the clip, as fractions of its length.
+export struct Span {
+    start: float,
+    end: float,
 }
 
 // The Classic colours. Rust reads these at start-up as the built-in look and overwrites them for a theme.
@@ -303,6 +311,49 @@ component Timeline inherits Rectangle {
     }
 }
 
+// One track's loudness over the whole clip, its muted parts in red, and a selection made by dragging across it.
+component Waveform inherits Rectangle {
+    in property <[float]> peaks;
+    in property <[Span]> muted;
+    // Fractions of the clip; -1 when nothing is selected.
+    in-out property <float> sel-a: -1;
+    in-out property <float> sel-b: -1;
+    height: 64px;
+    border-radius: 6px;
+    background: Palette.track;
+    clip: true;
+    property <length> bar: root.width / max(1, root.peaks.length);
+    for peak[i] in root.peaks: Rectangle {
+        x: i * root.bar;
+        width: max(1px, root.bar - 1px);
+        height: max(1px, peak * (root.height - 6px));
+        y: (root.height - self.height) / 2;
+        background: Palette.accent;
+    }
+    for span in root.muted: Rectangle {
+        x: span.start * root.width;
+        width: (span.end - span.start) * root.width;
+        background: Palette.recording.with-alpha(0.6);
+    }
+    if root.sel-a >= 0: Rectangle {
+        x: min(root.sel-a, root.sel-b) * root.width;
+        width: max(1px, abs(root.sel-b - root.sel-a) * root.width);
+        background: Palette.bright.with-alpha(0.2);
+        border-width: 1px;
+        border-color: Palette.bright;
+    }
+    TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.sel-a = clamp(self.mouse-x / root.width, 0, 1);
+                root.sel-b = root.sel-a;
+            }
+        }
+        moved => { if (self.pressed) { root.sel-b = clamp(self.mouse-x / root.width, 0, 1); } }
+    }
+}
+
 component DialCard inherits Rectangle {
     in property <string> heading;
     background: Palette.card;
@@ -473,6 +524,29 @@ export component AppWindow inherits Window {
     in property <bool> exporting;
     in property <string> editor-status;
     in property <bool> playing;
+    in property <[string]> resolution-names;
+    in property <[string]> fps-names;
+    in property <[string]> preset-names;
+    in-out property <int> preset-index;
+    in-out property <string> preset-name;
+    in property <string> export-folder;
+    // Filters: crop choice and its box as fractions of the frame; colours as 0-200 sliders (100 = unchanged).
+    in-out property <int> crop-index;
+    in property <float> source-aspect: 1.7778;
+    in property <float> crop-x;
+    in property <float> crop-y;
+    in property <float> crop-w;
+    in property <float> crop-h;
+    in-out property <int> brightness: 100;
+    in-out property <int> contrast: 100;
+    in-out property <int> saturation: 100;
+    // Muting: the track whose waveform is open (-1 none), its peaks, muted parts and the dragged selection.
+    in-out property <int> wave-track: -1;
+    in property <[float]> wave;
+    in property <[Span]> mute-spans;
+    in-out property <float> wave-sel-a: -1;
+    in-out property <float> wave-sel-b: -1;
+    in property <string> mute-text;
 
     callback start-engine();
     callback toggle-replay();
@@ -506,6 +580,16 @@ export component AppWindow inherits Window {
     callback cancel-export();
     callback toggle-play();
     callback play-selection();
+    callback apply-preset(int);
+    callback save-preset();
+    callback delete-preset();
+    callback filters-changed();
+    callback reset-filters();
+    callback pick-wave-track(int);
+    callback mute-selection();
+    callback clear-mutes();
+    callback choose-export-folder();
+    callback preview-export();
     callback apply-settings();
     callback load-theme();
     callback reload-theme();
@@ -850,6 +934,17 @@ export component AppWindow inherits Window {
                             clip: true;
                             min-height: 200px;
                             Image { source: root.preview; width: parent.width; height: parent.height; image-fit: contain; }
+                            // The export crop, drawn over the picture as it is shown (fitted, centred).
+                            if root.crop-w > 0: Rectangle {
+                                property <length> shown-w: min(parent.width, parent.height * root.source-aspect);
+                                property <length> shown-h: self.shown-w / root.source-aspect;
+                                x: (parent.width - self.shown-w) / 2 + root.crop-x * self.shown-w;
+                                y: (parent.height - self.shown-h) / 2 + root.crop-y * self.shown-h;
+                                width: root.crop-w * self.shown-w;
+                                height: root.crop-h * self.shown-h;
+                                border-width: 2px;
+                                border-color: Palette.accent;
+                            }
                             if !root.editor-loaded: Text { text: root.editor-status; color: Palette.muted; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
                         }
                         Timeline {
@@ -875,45 +970,86 @@ export component AppWindow inherits Window {
                             Rectangle { }
                         }
                         Text { text: root.trim-text; color: Palette.muted; }
+                        // Muting parts of one track: drag across its waveform, then mute the selection.
+                        if root.wave-track >= 0: VerticalLayout {
+                            spacing: 6px;
+                            Waveform { peaks: root.wave; muted: root.mute-spans; sel-a <=> root.wave-sel-a; sel-b <=> root.wave-sel-b; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: root.mute-text; color: Palette.muted; vertical-alignment: center; overflow: elide; }
+                                ActionButton { text: "Mute selection"; min-width: 130px; height: 32px; horizontal-stretch: 0; enabled: root.wave-sel-a >= 0 && root.wave-sel-a != root.wave-sel-b; clicked => { root.mute-selection(); } }
+                                ActionButton { text: "Clear"; min-width: 70px; height: 32px; horizontal-stretch: 0; clicked => { root.clear-mutes(); } }
+                                ActionButton { text: "Close"; min-width: 70px; height: 32px; horizontal-stretch: 0; clicked => { root.wave-track = -1; } }
+                            }
+                        }
                     }
-                    VerticalLayout {
-                        width: 300px;
-                        spacing: 12px;
-                        Card {
-                            vertical-stretch: 0;
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 8px;
-                                Text { text: "Audio tracks"; color: Palette.bright; font-weight: 600; }
-                                if root.tracks.length == 0: Text { text: root.editor-loaded ? "This clip has no audio." : "–"; color: Palette.muted; }
-                                for track[i] in root.tracks: HorizontalLayout {
+                    ScrollView {
+                        width: 316px;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            Card {
+                                VerticalLayout {
+                                    padding: 16px;
                                     spacing: 8px;
-                                    CheckBox { text: track.title; checked: track.include; width: 120px; toggled => { root.track-include(i, self.checked); } }
-                                    GainSlider { y: (parent.height - self.height) / 2; value: track.gain; released(v) => { root.track-gain(i, v); } }
-                                    Text { text: track.gain + "%"; color: Palette.text; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: "Audio tracks"; color: Palette.bright; font-weight: 600; }
+                                    if root.tracks.length == 0: Text { text: root.editor-loaded ? "This clip has no audio." : "–"; color: Palette.muted; }
+                                    for track[i] in root.tracks: HorizontalLayout {
+                                        spacing: 6px;
+                                        CheckBox { text: track.title; checked: track.include; width: 92px; toggled => { root.track-include(i, self.checked); } }
+                                        GainSlider { y: (parent.height - self.height) / 2; value: track.gain; released(v) => { root.track-gain(i, v); } }
+                                        Text { text: track.gain + "%"; color: Palette.text; width: 40px; horizontal-alignment: right; vertical-alignment: center; }
+                                        // Opens this track's waveform for muting parts of it.
+                                        ActionButton { text: track.muted > 0 ? track.muted + " muted" : "Mute"; min-width: 64px; max-width: 76px; height: 28px; clicked => { root.pick-wave-track(i); } }
+                                    }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 8px;
+                                    Text { text: "Filters"; color: Palette.bright; font-weight: 600; }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Crop"; color: Palette.muted; width: 80px; vertical-alignment: center; } ComboBox { model: ["Off", "16:9", "9:16", "1:1"]; current-index <=> root.crop-index; selected => { root.filters-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Brightness"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.brightness; released(v) => { root.filters-changed(); } } Text { text: (root.brightness - 100) + ""; color: Palette.text; width: 36px; horizontal-alignment: right; } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Contrast"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.contrast; released(v) => { root.filters-changed(); } } Text { text: root.contrast + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Saturation"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.saturation; released(v) => { root.filters-changed(); } } Text { text: root.saturation + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
+                                    Text { text: "Colours show in the export and in Preview export."; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
+                                    HorizontalLayout { alignment: start; ActionButton { text: "Reset filters"; min-width: 120px; height: 30px; clicked => { root.reset-filters(); } } }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 8px;
+                                    Text { text: "Export"; color: Palette.bright; font-weight: 600; }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Preset"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.preset-names; current-index <=> root.preset-index; selected => { root.apply-preset(self.current-index); } } }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        LineEdit { placeholder-text: "Preset name"; text <=> root.preset-name; }
+                                        ActionButton { text: "Save"; min-width: 56px; height: 30px; horizontal-stretch: 0; clicked => { root.save-preset(); } }
+                                        ActionButton { text: "Delete"; min-width: 64px; height: 30px; horizontal-stretch: 0; clicked => { root.delete-preset(); } }
+                                    }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Format"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["MP4", "MKV"]; current-index <=> root.export-format-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Encoder"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.export-encoders; current-index <=> root.export-encoder-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 90px; vertical-alignment: center; } LineEdit { text <=> root.export-bitrate; edited => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Size"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.resolution-names; current-index <=> root.resolution-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Frame rate"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.fps-names; current-index <=> root.fps-index; selected => { root.export-changed(); } } }
+                                    Text { text: root.export-estimate; color: Palette.muted; wrap: word-wrap; }
+                                    Text { text: "Default folder: " + root.export-folder; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        ActionButton { text: root.exporting ? "Exporting..." : "Export..."; primary: true; enabled: root.editor-loaded && !root.exporting; min-width: 0; clicked => { root.export-clip(); } }
+                                        if root.exporting: ActionButton { text: "Cancel"; min-width: 0; clicked => { root.cancel-export(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        ActionButton { text: "Preview export"; min-width: 0; height: 32px; enabled: root.editor-loaded && !root.exporting; clicked => { root.preview-export(); } }
+                                        ActionButton { text: "Default folder..."; min-width: 0; height: 32px; clicked => { root.choose-export-folder(); } }
+                                    }
                                 }
                             }
                         }
-                        Card {
-                            vertical-stretch: 0;
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 8px;
-                                Text { text: "Export"; color: Palette.bright; font-weight: 600; }
-                                HorizontalLayout { spacing: 8px; Text { text: "Format"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["MP4", "MKV"]; current-index <=> root.export-format-index; selected => { root.export-changed(); } } }
-                                HorizontalLayout { spacing: 8px; Text { text: "Encoder"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.export-encoders; current-index <=> root.export-encoder-index; selected => { root.export-changed(); } } }
-                                HorizontalLayout { spacing: 8px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 90px; vertical-alignment: center; } LineEdit { text <=> root.export-bitrate; edited => { root.export-changed(); } } }
-                                HorizontalLayout { spacing: 8px; Text { text: "Size"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["Original", "1080p", "720p", "Vertical 1080 × 1920"]; current-index <=> root.resolution-index; selected => { root.export-changed(); } } }
-                                HorizontalLayout { spacing: 8px; Text { text: "Frame rate"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["Original", "60 fps", "30 fps"]; current-index <=> root.fps-index; selected => { root.export-changed(); } } }
-                                Text { text: root.export-estimate; color: Palette.muted; wrap: word-wrap; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    ActionButton { text: root.exporting ? "Exporting..." : "Export"; primary: true; enabled: root.editor-loaded && !root.exporting; min-width: 0; clicked => { root.export-clip(); } }
-                                    if root.exporting: ActionButton { text: "Cancel"; min-width: 0; clicked => { root.cancel-export(); } }
-                                }
-                            }
-                        }
-                        Rectangle { vertical-stretch: 1; }
                     }
                 }
             }

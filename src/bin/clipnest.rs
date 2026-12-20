@@ -1109,8 +1109,20 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     ui.set_trim_end(38.0);
     ui.set_playhead_text(editor::timecode(12.4).into());
     ui.set_trim_text("Start 0:03.20 · End 0:38.00 · 34.80 s".into());
-    ui.set_tracks(ModelRc::new(VecModel::from(vec![TrackRow { title: "Game".into(), include: true, gain: 100 },
-        TrackRow { title: "Microphone".into(), include: true, gain: 150 }, TrackRow { title: "Discord".into(), include: false, gain: 100 }])));
+    ui.set_tracks(ModelRc::new(VecModel::from(vec![TrackRow { title: "Game".into(), include: true, gain: 100, muted: 0 },
+        TrackRow { title: "Microphone".into(), include: true, gain: 150, muted: 2 }, TrackRow { title: "Discord".into(), include: false, gain: 100, muted: 0 }])));
+    ui.set_wave_track(1);
+    ui.set_wave(ModelRc::new(VecModel::from((0..240).map(|i| (i as f32 * 0.37).sin().abs() * 0.8 + 0.1).collect::<Vec<f32>>())));
+    ui.set_mute_spans(ModelRc::new(VecModel::from(vec![Span { start: 0.2, end: 0.3 }, Span { start: 0.6, end: 0.66 }])));
+    ui.set_wave_sel_a(0.45);
+    ui.set_wave_sel_b(0.52);
+    ui.set_mute_text("Microphone muted: 0:08.40–0:12.60, 0:25.20–0:27.72".into());
+    ui.set_crop_index(2);
+    ui.set_crop_x(0.34);
+    ui.set_crop_w(0.32);
+    ui.set_crop_h(1.0);
+    ui.set_export_folder(r"D:\Clips\Exports".into());
+    show_presets(&ui);
     ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
     ui.set_export_encoder_index(6);
     ui.set_export_bitrate("20000".into());
@@ -1317,6 +1329,8 @@ struct EditorState {
     player: clipnest::player::Player,
     /// Playing with sound; None while paused or scrubbing.
     playback: Option<clipnest::playback::Playback>,
+    /// Stream index -> muted (start, end) in clip seconds.
+    mutes: std::collections::HashMap<i64, Vec<(f64, f64)>>,
 }
 
 thread_local! {
@@ -1325,6 +1339,107 @@ thread_local! {
 }
 static EXPORT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The quick presets, then the saved ones (shared with the Python editor through editor.json).
+fn preset_list() -> Vec<(String, editor::Choice)> {
+    editor::quick_presets().into_iter().map(|(n, c)| (n.to_string(), c))
+        .chain(editor::saved_presets(&editor::read_prefs(&config::data_dir()))).collect()
+}
+
+fn show_presets(ui: &AppWindow) {
+    let names: Vec<SharedString> = std::iter::once("Custom / last used".to_string()).chain(preset_list().into_iter().map(|(n, _)| n))
+        .map(SharedString::from).collect();
+    ui.set_preset_names(ModelRc::new(VecModel::from(names)));
+    ui.set_preset_index(0);
+}
+
+/// Opens a track's waveform (worked out off the UI thread) to mute parts of it.
+fn open_waveform(ui: &AppWindow, row: i32) {
+    ui.set_wave_track(row);
+    ui.set_wave(ModelRc::default());
+    ui.set_wave_sel_a(-1.0);
+    ui.set_wave_sel_b(-1.0);
+    show_mutes(ui);
+    let Ok((ffmpeg, _)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else { return };
+    let Some((info, index)) = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| Some((e.info.clone(), e.tracks.get(row as usize)?.index)))) else { return };
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let peaks = clipnest::join::waveform(&info, index, &ffmpeg, &std::sync::atomic::AtomicBool::new(false), 240);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_wave_track() != row {
+                return;
+            }
+            match peaks {
+                Ok(peaks) => ui.set_wave(ModelRc::new(VecModel::from(peaks))),
+                Err(error) => ui.set_mute_text(format!("The waveform could not be read: {error}").into()),
+            }
+        });
+    });
+}
+
+/// The open track's muted parts, over its waveform and as a line of text.
+fn show_mutes(ui: &AppWindow) {
+    let duration = (ui.get_duration() as f64).max(0.001);
+    let (title, ranges) = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| {
+        let track = e.tracks.get(ui.get_wave_track().max(0) as usize)?;
+        Some((track.title.clone(), e.mutes.get(&track.index).cloned().unwrap_or_default()))
+    })).unwrap_or_default();
+    let spans: Vec<Span> = ranges.iter().map(|(a, b)| Span { start: (a / duration) as f32, end: (b / duration) as f32 }).collect();
+    ui.set_mute_spans(ModelRc::new(VecModel::from(spans)));
+    let parts: Vec<String> = ranges.iter().map(|(a, b)| format!("{}–{}", editor::timecode(*a), editor::timecode(*b))).collect();
+    ui.set_mute_text(if parts.is_empty() {
+        format!("{title}: drag across the waveform, then mute the selection.")
+    } else {
+        format!("{title} muted: {}", parts.join(", "))
+    }.into());
+}
+
+/// The Windows save dialog, starting at `suggested`; None when cancelled.
+fn save_file_dialog(suggested: &std::path::Path, extension: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+    let mut buffer: Vec<u16> = suggested.display().to_string().encode_utf16().collect();
+    buffer.resize(1024, 0);
+    let filter: Vec<u16> = format!("{} (*.{extension})\0*.{extension}\0", extension.to_uppercase()).encode_utf16().chain([0]).collect();
+    let (title, default_ext) = (wide("Export clip"), wide(extension));
+    let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrFile = buffer.as_mut_ptr();
+    dialog.nMaxFile = buffer.len() as u32;
+    dialog.lpstrTitle = title.as_ptr();
+    dialog.lpstrDefExt = default_ext.as_ptr();
+    dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR; // replacing is asked separately, as the Python editor does
+    if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..end])))
+}
+
+/// The Windows folder picker; None when cancelled.
+fn choose_folder_dialog(title: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW};
+    let title = wide(title);
+    let mut info: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    info.lpszTitle = title.as_ptr();
+    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    let list = unsafe { SHBrowseForFolderW(&info) };
+    if list.is_null() {
+        return None;
+    }
+    let mut path = vec![0u16; 1024];
+    let ok = unsafe { SHGetPathFromIDListW(list, path.as_mut_ptr()) } != 0;
+    unsafe { CoTaskMemFree(list as _) };
+    let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    ok.then(|| std::path::PathBuf::from(String::from_utf16_lossy(&path[..end])))
+}
+
+fn ask_yes_no(title: &str, text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO};
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
 /// Stream copy first, then every encoder the export knows.
 fn export_encoders() -> Vec<&'static str> {
     std::iter::once(media::COPY).chain(media::ENCODERS.iter().map(|(label, _)| *label)).collect()
@@ -1332,6 +1447,158 @@ fn export_encoders() -> Vec<&'static str> {
 
 fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
     ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    let labels = |list: Vec<&str>| ModelRc::new(VecModel::from(list.into_iter().map(SharedString::from).collect::<Vec<_>>()));
+    ui.set_resolution_names(labels(editor::RESOLUTIONS.iter().map(|(l, _)| *l).collect()));
+    ui.set_fps_names(labels(editor::FRAME_RATES.iter().map(|(l, _)| *l).collect()));
+    ui.set_export_folder(library::export_folder(&config::data_dir(), std::path::Path::new(&text(&app.settings.lock().unwrap(), "output")))
+        .display().to_string().into());
+    show_presets(ui);
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_apply_preset(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some((name, choice)) = preset_list().into_iter().nth((index - 1).max(0) as usize).filter(|_| index > 0) else { return };
+        let position = |found: Option<usize>| found.unwrap_or(0) as i32;
+        ui.set_export_encoder_index(position(export_encoders().iter().position(|e| *e == choice.encoder)));
+        ui.set_export_bitrate(choice.bitrate.to_string().into());
+        ui.set_resolution_index(position(editor::RESOLUTIONS.iter().position(|(_, r)| *r == choice.resolution)));
+        ui.set_fps_index(position(editor::FRAME_RATES.iter().position(|(_, f)| *f == choice.fps)));
+        if !name.starts_with("Quick: ") {
+            ui.set_preset_name(name.into());
+        }
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    ui.on_save_preset(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let name = ui.get_preset_name().trim().to_string();
+        let choice = editor::Choice {
+            encoder: export_encoders().get(ui.get_export_encoder_index().max(0) as usize).copied().unwrap_or(media::COPY).into(),
+            bitrate: ui.get_export_bitrate().trim().parse().unwrap_or(0),
+            resolution: editor::RESOLUTIONS.get(ui.get_resolution_index().max(0) as usize).and_then(|(_, r)| *r),
+            fps: editor::FRAME_RATES.get(ui.get_fps_index().max(0) as usize).map_or(0, |(_, f)| *f),
+        };
+        if name.is_empty() || name.starts_with("Quick: ") || editor::valid_choice(&editor::choice_value(&choice)).is_none() {
+            ui.set_message("Name the preset, and use a bitrate from 1,000 to 200,000 Kbps.".into());
+            ui.set_message_error(true);
+            return;
+        }
+        let data = config::data_dir();
+        let mut prefs = editor::read_prefs(&data);
+        let presets = prefs.entry("export_presets").or_insert_with(|| serde_json::json!({}));
+        if !presets.is_object() {
+            *presets = serde_json::json!({});
+        }
+        presets.as_object_mut().unwrap().insert(name.clone(), editor::choice_value(&choice));
+        match editor::write_prefs(&data, &prefs) {
+            Ok(()) => {
+                show_presets(&ui);
+                if let Some(at) = preset_list().iter().position(|(n, _)| *n == name) {
+                    ui.set_preset_index(at as i32 + 1);
+                }
+                ui.set_message(format!("Preset \"{name}\" saved.").into());
+                ui.set_message_error(false);
+            }
+            Err(error) => message_box("Export preset", &format!("The preset could not be saved: {error}"), MB_ICONWARNING),
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_delete_preset(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let name = ui.get_preset_name().trim().to_string();
+        let data = config::data_dir();
+        let mut prefs = editor::read_prefs(&data);
+        let removed = prefs.get_mut("export_presets").and_then(|p| p.as_object_mut()).and_then(|p| p.remove(&name)).is_some();
+        if !removed {
+            ui.set_message("Type or pick the name of a saved preset to delete it.".into());
+            ui.set_message_error(true);
+            return;
+        }
+        if let Err(error) = editor::write_prefs(&data, &prefs) {
+            message_box("Export preset", &format!("The preset could not be deleted: {error}"), MB_ICONWARNING);
+            return;
+        }
+        ui.set_preset_name("".into());
+        show_presets(&ui);
+        ui.set_message(format!("Preset \"{name}\" deleted.").into());
+        ui.set_message_error(false);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_filters_changed(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        show_crop(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_reset_filters(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_crop_index(0);
+        ui.set_brightness(100);
+        ui.set_contrast(100);
+        ui.set_saturation(100);
+        show_crop(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    ui.on_pick_wave_track(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            open_waveform(&ui, index);
+        }
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_mute_selection(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let (a_frac, b_frac, duration) = (ui.get_wave_sel_a() as f64, ui.get_wave_sel_b() as f64, ui.get_duration() as f64);
+        EDITOR.with(|e| {
+            if let Some(editor) = e.borrow_mut().as_mut() {
+                if let Some(track) = editor.tracks.get(ui.get_wave_track().max(0) as usize) {
+                    editor::add_mute(editor.mutes.entry(track.index).or_default(), a_frac * duration, b_frac * duration);
+                }
+            }
+        });
+        ui.set_wave_sel_a(-1.0);
+        ui.set_wave_sel_b(-1.0);
+        show_mutes(&ui);
+        show_tracks(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_clear_mutes(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        EDITOR.with(|e| {
+            if let Some(editor) = e.borrow_mut().as_mut() {
+                if let Some(index) = editor.tracks.get(ui.get_wave_track().max(0) as usize).map(|t| t.index) {
+                    editor.mutes.remove(&index);
+                }
+            }
+        });
+        show_mutes(&ui);
+        show_tracks(&ui);
+        show_export(&ui, &a);
+    });
+    let weak = ui.as_weak();
+    ui.on_choose_export_folder(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(folder) = choose_folder_dialog("Default export folder") else { return };
+        let data = config::data_dir();
+        let mut prefs = editor::read_prefs(&data);
+        prefs.insert("export_folder".into(), folder.display().to_string().into());
+        match editor::write_prefs(&data, &prefs) {
+            Ok(()) => ui.set_export_folder(folder.display().to_string().into()),
+            Err(error) => message_box("Default export folder", &format!("The folder could not be saved: {error}"), MB_ICONWARNING),
+        }
+    });
+    let weak = ui.as_weak();
+    let a = app.clone();
+    ui.on_preview_export(move || {
+        if let Some(ui) = weak.upgrade() {
+            preview_export(&ui, &a);
+        }
+    });
     let weak = ui.as_weak();
     let a = app.clone();
     ui.on_edit_clip(move |path| {
@@ -1470,6 +1737,14 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
     ui.set_duration(0.0);
     ui.set_trim_start(0.0);
     ui.set_trim_end(0.0);
+    // Filters and muted parts belong to one clip; presets and the export folder stay.
+    ui.set_crop_index(0);
+    ui.set_crop_w(0.0);
+    ui.set_brightness(100);
+    ui.set_contrast(100);
+    ui.set_saturation(100);
+    ui.set_wave_track(-1);
+    show_presets(ui);
     {
         let settings = app.settings.lock().unwrap();
         let encoder = text(&settings, "encoder");
@@ -1509,7 +1784,10 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
             ui.set_trim_start(0.0);
             ui.set_trim_end(info.duration as f32);
             let tracks = editor::tracks(&info);
-            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None }));
+            let size = |key: &str| info.video[key].as_f64().unwrap_or(0.0);
+            ui.set_source_aspect(if size("height") > 0.0 { (size("width") / size("height")) as f32 } else { 16.0 / 9.0 });
+            EDITOR.with(|e| *e.borrow_mut() = Some(EditorState { path, info, tracks, player, playback: None, mutes: Default::default() }));
+            show_crop(&ui);
             let preview = ui.as_weak();
             PREVIEW_TIMER.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(15), move || {
                 let Some(ui) = preview.upgrade() else { return };
@@ -1568,7 +1846,8 @@ fn seek(ui: &AppWindow, time: f64) {
 
 fn show_tracks(ui: &AppWindow) {
     let rows: Vec<TrackRow> = EDITOR.with(|e| e.borrow().as_ref().map(|e| e.tracks.iter().map(|t| TrackRow {
-        title: t.title.clone().into(), include: t.include, gain: (t.gain * 100.0).round() as i32 }).collect()).unwrap_or_default());
+        title: t.title.clone().into(), include: t.include, gain: (t.gain * 100.0).round() as i32,
+        muted: e.mutes.get(&t.index).map_or(0, |m| m.len()) as i32 }).collect()).unwrap_or_default());
     ui.set_tracks(ModelRc::new(VecModel::from(rows)));
 }
 
@@ -1580,7 +1859,36 @@ fn current_edit(ui: &AppWindow, app: &Arc<App>) -> Option<(media::Edit, media::I
     let resolution = editor::RESOLUTIONS.get(ui.get_resolution_index().max(0) as usize).and_then(|(_, r)| *r);
     let fps = editor::FRAME_RATES.get(ui.get_fps_index().max(0) as usize).map_or(0, |(_, f)| *f);
     let (start, end) = (ui.get_trim_start() as f64, ui.get_trim_end() as f64);
-    EDITOR.with(|e| e.borrow().as_ref().map(|e| (editor::edit(start, end, encoder, bitrate, &e.tracks, resolution, fps), e.info.clone(), e.path.clone())))
+    EDITOR.with(|e| e.borrow().as_ref().map(|e| {
+        let mut edit = editor::edit(start, end, encoder, bitrate, &e.tracks, resolution, fps);
+        edit.crop = crop_box(ui, &e.info);
+        edit.brightness = (ui.get_brightness() - 100) as f64 / 100.0;
+        edit.contrast = ui.get_contrast() as f64 / 100.0;
+        edit.saturation = ui.get_saturation() as f64 / 100.0;
+        edit.mutes = e.mutes.iter().filter(|(_, m)| !m.is_empty()).map(|(k, m)| (*k, m.clone())).collect();
+        (edit, e.info.clone(), e.path.clone())
+    }))
+}
+
+/// The chosen crop in source pixels, or None.
+fn crop_box(ui: &AppWindow, info: &media::Info) -> Option<(i64, i64, i64, i64)> {
+    let aspect = editor::CROPS.get(ui.get_crop_index().max(0) as usize).and_then(|(_, a)| *a)?;
+    let size = (info.video["width"].as_i64()?, info.video["height"].as_i64()?);
+    Some(editor::centred_crop(aspect, size))
+}
+
+/// The crop box over the preview, as fractions of the frame.
+fn show_crop(ui: &AppWindow) {
+    let shown = EDITOR.with(|e| e.borrow().as_ref().and_then(|e| {
+        let (x, y, w, h) = crop_box(ui, &e.info)?;
+        let (width, height) = (e.info.video["width"].as_f64()?, e.info.video["height"].as_f64()?);
+        Some((x as f64 / width, y as f64 / height, w as f64 / width, h as f64 / height))
+    }));
+    let (x, y, w, h) = shown.unwrap_or_default();
+    ui.set_crop_x(x as f32);
+    ui.set_crop_y(y as f32);
+    ui.set_crop_w(w as f32);
+    ui.set_crop_h(h as f32);
 }
 
 /// The trim line and the size estimate, after any change.
@@ -1594,28 +1902,53 @@ fn show_export(ui: &AppWindow, app: &Arc<App>) {
     }.into());
 }
 
-/// Exports to the export folder under a new name, so nothing is replaced; progress in the message line,
-/// the result as a notification.
+/// "Export...": a save dialog in the default export folder, suggesting a name that is free. Picking an existing
+/// file asks first; the existing file stays until the new export has finished (media::export_clip's overwrite).
 fn start_export(ui: &AppWindow, app: &Arc<App>) {
     stop_playback(ui);
     let Some((edit, info, path)) = current_edit(ui, app) else { return };
+    let extension = editor::FORMATS.get(ui.get_export_format_index().max(0) as usize).copied().unwrap_or("mp4");
+    let folder = library::export_folder(&config::data_dir(), std::path::Path::new(&text(&app.settings.lock().unwrap(), "output")));
+    let _ = std::fs::create_dir_all(&folder);
+    let suggested = editor::export_target(&folder, &path, extension);
+    let Some(chosen) = save_file_dialog(&suggested, extension) else { return };
+    let target = chosen.with_extension(extension);
+    let mut expected = None;
+    if target.exists() {
+        let question = format!("{} already exists. Replace it with this export?\n\nThe existing file is kept until the new export finishes.",
+                               target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        if !ask_yes_no("Replace existing export?", &question) {
+            return;
+        }
+        expected = media::file_identity(&target);
+    }
+    run_export(ui, app, edit, info, target, expected, false);
+}
+
+/// "Preview export": the selected range with the final filters and audio, quickly encoded on the CPU into a
+/// temporary file and opened in the default player.
+fn preview_export(ui: &AppWindow, app: &Arc<App>) {
+    stop_playback(ui);
+    let Some((mut edit, info, _)) = current_edit(ui, app) else { return };
+    (edit.encoder, edit.bitrate) = ("CPU H.264".into(), 8000);
+    let target = std::env::temp_dir().join(format!("clipnest-preview-{}.mkv", std::process::id()));
+    let _ = std::fs::remove_file(&target);
+    run_export(ui, app, edit, info, target, None, true);
+}
+
+/// Runs an export on its own thread: progress in the message line; the result as a notification, or for a
+/// preview, opened in the default player.
+fn run_export(ui: &AppWindow, app: &Arc<App>, edit: media::Edit, info: media::Info, target: std::path::PathBuf,
+              replace: Option<(u64, Option<std::time::SystemTime>, Option<std::time::SystemTime>)>, preview: bool) {
     let Ok((ffmpeg, _)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else {
         ui.set_message("FFmpeg was not found. Set the FFmpeg folder first.".into());
         ui.set_message_error(true);
         return;
     };
-    let extension = editor::FORMATS.get(ui.get_export_format_index().max(0) as usize).copied().unwrap_or("mp4");
     let data = config::data_dir();
-    let folder = library::export_folder(&data, std::path::Path::new(&text(&app.settings.lock().unwrap(), "output")));
-    if let Err(error) = std::fs::create_dir_all(&folder) {
-        ui.set_message(format!("Could not create the export folder {}: {error}", folder.display()).into());
-        ui.set_message_error(true);
-        return;
-    }
-    let target = editor::export_target(&folder, &path, extension);
     EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
     ui.set_exporting(true);
-    ui.set_message(format!("Exporting to {}", target.display()).into());
+    ui.set_message(if preview { "Preparing the preview of the selected range...".to_string() } else { format!("Exporting to {}", target.display()) }.into());
     ui.set_message_error(false);
     let events = app.events.clone();
     let weak = ui.as_weak();
@@ -1625,13 +1958,17 @@ fn start_export(ui: &AppWindow, app: &Arc<App>) {
         let result = media::export_clip(&info, &edit, &ffmpeg, &target, &EXPORT_CANCEL, &mut |percent| {
             if percent != last {
                 last = percent;
-                let _ = progress_events.send(Event::Message(format!("Exporting: {percent}%")));
+                let _ = progress_events.send(Event::Message(format!("{}: {percent}%", if preview { "Preparing preview" } else { "Exporting" })));
             }
-        }, false, None);
+        }, replace.is_some(), replace);
         let notify = |title: &str, detail: String, tone: &str| {
             let _ = events.send(Event::Notification { title: title.into(), detail, tone: tone.into() });
         };
         match result {
+            Ok(out) if preview => {
+                let _ = std::process::Command::new("explorer.exe").arg(&out).spawn();
+                let _ = events.send(Event::Message("Preview opened in your default player.".into()));
+            }
             Ok(out) => {
                 eprintln!("Exported {}", out.display());
                 if let Err(error) = library::register_export(&data, &out) {

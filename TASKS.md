@@ -12,8 +12,11 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [x] First-run setup and error dialogs. (Real download not yet run: `cargo test --lib runtime::tests::real_download -- --ignored` when the user is not playing.)
 - [x] Editor UI (phase 5), first version: open from a clip's Edit button, scrub preview (player.rs), set start/end,
   per-track include and gain, format/encoder/bitrate/size/fps, size estimate, export with progress and cancel.
-- [ ] Editor, still missing vs Python (playback with sound is done): crop and colour, muted ranges with waveform, saved presets,
-  "Preview export", choosing the export folder, replacing an existing export (today it always picks a new name).
+- [x] Editor extras: playback with sound, crop (16:9 / 9:16 / 1:1 centred, shown on the preview) and colour, muted
+  parts per track on a waveform, saved presets shared with Python's editor.json, Preview export, default export folder,
+  Export... with a save dialog that asks before replacing.
+- [ ] Editor, smaller Python features still missing: HDR export choice (SDR copy vs keep HDR), remix to one track,
+  upscale, a free-form crop drag, frame-step keys, recent clips.
 
 ## Codex: engine, clip tools, tests, packaging
 - [x] Editor playback backend (phase 5): new `src/player.rs` that decodes frames (ffmpeg) for a given time, with a small API the UI can poll.

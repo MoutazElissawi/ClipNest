@@ -78,3 +78,9 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   the included tracks at their gains to 48 kHz s16le for waveOut (windows-sys Win32_Media_Audio); the first audio buffer
   starts the shared clock; late frames are dropped. Play / Pause and Play selection in the editor. 5 tests: args, sizes,
   real silent playback in real time, and the real mix command producing 1 s of PCM. Not yet heard: waveOut output itself.
+- 2026-12-20 (Claude): editor extras. editor.rs: Choice/valid_choice/quick_presets/saved_presets (Python's editor.json
+  rules), read/write_prefs keeping unknown keys, centred_crop, add_mute (merge); 15 editor tests incl. a real export with
+  crop + colour + a muted part. UI: Filters card (crop with overlay on the preview, brightness/contrast/saturation),
+  per-track "Mute" opens a waveform (join::waveform) to drag a selection and mute it, presets (quick + saved, save/delete),
+  Export... (save dialog, replace asks, existing kept until done), Preview export (CPU temp file, default player),
+  Default folder... (SHBrowseForFolderW, editor.json export_folder). Right column scrolls.
