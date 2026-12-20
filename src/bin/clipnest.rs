@@ -130,6 +130,10 @@ fn fill_settings(ui: &AppWindow, settings: &Settings) {
     ui.set_launch_at_login(config::flag(settings, "launch_at_login"));
     ui.set_auto_replay(config::flag(settings, "auto_replay"));
     ui.set_close_to_tray(config::flag(settings, "close_to_tray"));
+    ui.set_notifications_enabled(config::flag(settings, "notifications_enabled"));
+    let corner = text(settings, "notification_corner");
+    ui.set_corner_index(CORNERS.iter().position(|c| *c == corner).unwrap_or(0) as i32);
+    ui.set_notification_seconds(text(settings, "notification_seconds").into());
     let mode = text(settings, "mic_mode");
     ui.set_mic_mode(MIC_MODES.iter().position(|m| *m == mode).unwrap_or(0) as i32);
     let target = text(settings, "capture_target");
@@ -167,6 +171,9 @@ fn edited_settings(ui: &AppWindow, current: &Settings, devices: &Devices) -> Set
     settings.insert("launch_at_login".into(), ui.get_launch_at_login().into());
     settings.insert("auto_replay".into(), ui.get_auto_replay().into());
     settings.insert("close_to_tray".into(), ui.get_close_to_tray().into());
+    settings.insert("notifications_enabled".into(), ui.get_notifications_enabled().into());
+    settings.insert("notification_corner".into(), CORNERS.get(ui.get_corner_index().max(0) as usize).copied().unwrap_or("Top right").into());
+    settings.insert("notification_seconds".into(), number(ui.get_notification_seconds()));
     settings
 }
 
@@ -297,9 +304,9 @@ thread_local! {
     static PENDING_TIMER: Timer = Timer::default();
 }
 
-fn delete_later(ui: &AppWindow, toast: slint::Weak<Toast>, path: std::path::PathBuf) {
+fn delete_later(ui: &AppWindow, path: std::path::PathBuf) {
     if let Some(previous) = PENDING.with(|p| p.borrow_mut().take()) {
-        recycle_in_background(previous, toast.clone());
+        recycle_in_background(previous, ui.as_weak());
     }
     ALL_CLIPS.with(|all| all.borrow_mut().0.retain(|c| c.path != path));
     apply_filter(ui);
@@ -308,7 +315,7 @@ fn delete_later(ui: &AppWindow, toast: slint::Weak<Toast>, path: std::path::Path
     let weak = ui.as_weak();
     PENDING_TIMER.with(|timer| timer.start(TimerMode::SingleShot, Duration::from_secs(UNDO_SECONDS), move || {
         if let Some(path) = PENDING.with(|p| p.borrow_mut().take()) {
-            recycle_in_background(path, toast.clone());
+            recycle_in_background(path, weak.clone());
         }
         if let Some(ui) = weak.upgrade() {
             ui.set_pending_delete("".into());
@@ -316,14 +323,15 @@ fn delete_later(ui: &AppWindow, toast: slint::Weak<Toast>, path: std::path::Path
     }));
 }
 
-fn recycle_in_background(path: std::path::PathBuf, toast: slint::Weak<Toast>) {
+fn recycle_in_background(path: std::path::PathBuf, ui: slint::Weak<AppWindow>) {
     std::thread::spawn(move || {
         if let Err(error) = recycle(&path) {
             eprintln!("Could not move {} to the Recycle Bin: {error}", path.display());
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(toast) = toast.upgrade() {
-                    show_toast(&toast, "Clip not deleted", &format!("{name} is open in another app. Close it and try again."), "error", 6, &Timer::default());
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_message(format!("{name} was not deleted: another app has it open. Close it and try again.").into());
+                    ui.set_message_error(true);
                 }
             });
         }
@@ -384,16 +392,29 @@ fn load_thumbnails(paths: Vec<std::path::PathBuf>, generation: usize) {
     }
 }
 
-fn show_toast(toast: &Toast, title: &str, detail: &str, tone: &str, seconds: u64, timer: &Timer) {
+const CORNERS: [&str; 4] = ["Top right", "Top left", "Bottom right", "Bottom left"];
+
+/// Shows a toast in the chosen corner of the work area (above the taskbar), like the Python app:
+/// 20 px from the edges, 2-10 s, and at least 6 s for errors.
+fn show_toast(toast: &Toast, title: &str, detail: &str, tone: &str, seconds: u64, corner: &str, timer: &Timer) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
     toast.set_heading(title.into());
     toast.set_detail(detail.into());
     toast.set_tone(tone.into());
+    let mut area = RECT { left: 0, top: 0, right: unsafe { GetSystemMetrics(SM_CXSCREEN) }, bottom: 0 };
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0) };
     let scale = toast.window().scale_factor();
-    let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f32;
-    toast.window().set_position(slint::PhysicalPosition::new((screen - (380.0 + 24.0) * scale) as i32, (24.0 * scale) as i32));
+    let margin = (20.0 * scale) as i32;
+    let size = toast.window().size();
+    let x = if corner.contains("left") { area.left + margin } else { area.right - size.width as i32 - margin };
+    let y = if corner.contains("Top") { area.top + margin } else { area.bottom - size.height as i32 - margin };
+    toast.window().set_position(slint::PhysicalPosition::new(x, y));
     let _ = toast.show();
+    let seconds = seconds.clamp(2, 10);
+    let seconds = if tone == "error" { seconds.max(6) } else { seconds };
     let weak = toast.as_weak();
-    timer.start(TimerMode::SingleShot, Duration::from_secs(seconds.max(1)), move || {
+    timer.start(TimerMode::SingleShot, Duration::from_secs(seconds), move || {
         if let Some(toast) = weak.upgrade() {
             let _ = toast.hide();
         }
@@ -491,10 +512,9 @@ fn main() -> Result<(), slint::PlatformError> {
             toggle_favourite(&ui, std::path::Path::new(path.as_str()));
         });
         let weak = ui.as_weak();
-        let toast_weak = toast.as_weak();
         ui.on_delete_clip(move |path| {
             let Some(ui) = weak.upgrade() else { return };
-            delete_later(&ui, toast_weak.clone(), std::path::PathBuf::from(path.as_str()));
+            delete_later(&ui, std::path::PathBuf::from(path.as_str()));
         });
         let weak = ui.as_weak();
         let a = app.clone();
@@ -637,9 +657,10 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             let settings = app.settings.lock().unwrap();
             if settings.get("notifications_enabled").and_then(Value::as_bool).unwrap_or(true) {
                 let seconds = config::int(&settings, "notification_seconds").unwrap_or(3).max(1) as u64;
+                let corner = text(&settings, "notification_corner");
                 TOAST_TIMER.with(|t| {
                     if let Some(timer) = t.borrow().as_ref() {
-                        show_toast(toast, &title, &detail, &tone, seconds, timer);
+                        show_toast(toast, &title, &detail, &tone, seconds, &corner, timer);
                     }
                 });
             }

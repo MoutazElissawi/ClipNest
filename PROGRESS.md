@@ -50,3 +50,4 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 3. Phase 5 editor playback (needs a player: libmpv or ffmpeg-decoded frames into Slint images).
 
 - 2026-12-20 (Claude): Clips favourite toggle (in place, keeps thumbnails) and delete with a 6 s Undo bar; the file goes to the Recycle Bin (SHFileOperationW) when the window ends. Built and unit tests pass; not run in the live app yet (would start OBS).
+- 2026-12-20 (Claude): notification settings (show, corner, seconds) wired; toasts sit in the chosen corner of the work area, 2-10 s, errors at least 6 s, like Python. A failed Recycle Bin move shows in the window's message line.

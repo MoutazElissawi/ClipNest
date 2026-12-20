@@ -4,7 +4,7 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 
 ## Claude: UI (phase 4 and editor UI)
 - [x] Wire the new Clips buttons in `ui/app.slint` (favourite toggle, delete) in `src/bin/clipnest.rs`; delete moves to the Recycle Bin with an "Undo" toast.
-- [ ] Wire the notification settings (show, corner, seconds) and position toasts by corner.
+- [x] Wire the notification settings (show, corner, seconds) and position toasts by corner.
 - [ ] Appearance settings and the Dial theme.
 - [ ] Tag editing and Combine in the Clips page.
 - [ ] First-run setup and error dialogs.
