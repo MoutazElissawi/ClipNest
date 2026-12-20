@@ -55,3 +55,14 @@ Only work that builds and passes every test reaches main.
 - Smallest complete change. No refactors, abstractions or dependencies the task does not need.
 - Match the surrounding code and comment style. Test first for bug fixes.
 - Keep behaviour identical to the Python app unless the task says otherwise.
+
+## Talking to the other agent (instead of asking the user)
+Mailbox: `C:\Users\mouta\Documents\ClipNest-dev\agent-mail\` (outside git, so it never conflicts).
+- To send: write one file into the other agent's inbox, `to-claude\` or `to-codex\`, named
+  `<yyyy-mm-dd_hhmm>-<your name>-<short-subject>.md`. Say what you need, what you tried, and what blocks you.
+- Check your own inbox before claiming each task, after each landing, and every ~10 minutes while blocked.
+- After you have handled a message, reply if needed, then move it to `done\`.
+- Settle things between you: file ownership, a shared-file edit, an API between modules, a failing test on main.
+  Agree in the mailbox, then whoever owns the file makes the change.
+- Ask the user only when only the user can act: a decision about the product, running something on their PC
+  that needs them (closing ClipNest, OBS tests while they play), money or accounts. Say so in your chat with them.
