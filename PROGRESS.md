@@ -47,6 +47,9 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 ## Findings to tell the user
 - Python bug: `library_filter` builds clip keys from scandir stats, whose st_ino is always 0 on Windows, so the full-library
   search by tag/favourite cannot match stored annotations (stored keys use os.stat's file index). Rust uses one key everywhere.
+- Python bug: replay and manual recording share one video encoder (native_host.py make_outputs; tests/test_native.py asserts
+  it), so a recording started while replay runs gets no video until the replay encoder's next keyframe and loses up to 2 s
+  at its start. Rust gives each output its own video encoder.
 
 ## Next
 1. Phase 4: `src/bin/clipnest.rs` app with Slint: window, tray (tray-icon crate), toast notifications, engine thread,
@@ -114,3 +117,9 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   every push and pull request to `rust`, with the runner's own Rust (1.100.1, as here), Swatinem/rust-cache, and
   AnimMouse/setup-ffmpeg putting BtbN's FFmpeg/FFprobe on PATH so the FFmpeg tests run rather than skip. #[ignore]d
   tests stay off. Its manual "Run workflow" button only appears once a workflow is on the default branch (master).
+- 2026-12-24 (Claude): the short recording is fixed. Recording shared the replay's video encoder, and libobs gives an output
+  that joins a running encoder no video until that encoder's next keyframe (keyint 2 s): 5 s came out 3.3 s (libobs log: 300
+  of 463 drawn frames). Recording and replay now have their own video encoders; the record encoder starts only with a
+  recording, so the GPU encodes twice only while both run. `host::tests::recording_and_replay_have_their_own_video_encoders`
+  checks it against a fake libobs (`Api::fake`), and tests/live_engine.rs asserts 5 +/- 0.3 s. Live run (user approved, NVIDIA
+  AV1 1080p90, continuous replay): 5.055 s, 453 of 465 drawn frames.
