@@ -110,3 +110,7 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   It found the built-in ComboBox/LineEdit widgets unnamed; all 43 now carry the label beside them (plus "Select <clip>"
   checkboxes and the Clips/Games lists). The accessibility test fails on any unnamed button, checkbox, dropdown, slider,
   tab or text field on the Capture, Settings and Export views (verified by removing a name: it failed).
+- 2026-12-24 (Claude): GitHub Actions CI. `.github/workflows/rust.yml` runs `cargo test --locked` on windows-latest for
+  every push and pull request to `rust`, with the runner's own Rust (1.100.1, as here), Swatinem/rust-cache, and
+  AnimMouse/setup-ffmpeg putting BtbN's FFmpeg/FFprobe on PATH so the FFmpeg tests run rather than skip. #[ignore]d
+  tests stay off. Its manual "Run workflow" button only appears once a workflow is on the default branch (master).
