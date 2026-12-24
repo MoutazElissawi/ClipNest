@@ -10,6 +10,7 @@ ENGINE = DATA / "engine"
 SETTINGS = DATA / "settings.json"
 ENCODERS = {"NVIDIA H.264": "obs_nvenc_h264_tex", "NVIDIA AV1": "obs_nvenc_av1_tex", "CPU H.264 (fallback)": "obs_x264"}
 ENCODERS.update({"AMD H.264": "h264_texture_amf", "AMD HEVC": "h265_texture_amf", "AMD AV1": "av1_texture_amf"})
+HDR_ENCODERS = ("NVIDIA AV1", "AMD HEVC", "AMD AV1")  # H.264 cannot carry 10-bit HDR in libobs
 GAME_TRACK = 5  # OBS mixer for the separate game audio track; 1-3 are Mix/Desktop/Microphone, 4 the application
 MAX_TRACKS = 6  # libobs mixes audio into at most six tracks
 # "One track per app" choices offered even when the app is closed; the source matches by executable.
@@ -28,16 +29,16 @@ def atomic_json(path: Path, value):
 
 def load_settings():
     defaults = dict(output=str(Path.home() / "Videos/ClipNest"), replay_seconds=90,
-                    storage_limit_gb=0, replay_mode="continuous", width=1920, height=1080, fps=60, bitrate=20000,
-                    encoder="NVIDIA H.264", nvenc_preset="p4", mic_device="default", desktop_device="default",
+                    storage_limit_gb=0, replay_mode="classic", width=1920, height=1080, fps=60, bitrate=20000,
+                    encoder="NVIDIA H.264", nvenc_preset="p4", hdr=False, mic_device="default", desktop_device="default",
                     audio_bitrate=192, mic_bitrate=192,
                     monitor_property="monitor_id", monitor_value=None, capture_method=2,
                     capture_target="games", window_value="", window_method=2, game_layer=True, game_audio_only=False, game_audio_track=False, app_audio="", export_sound=True,
                     mic_mode="Always on", mic_volume=100, ptt_key="F8",
                     replay_key="Ctrl+Shift+F10", record_key="Ctrl+Shift+F9",
-                    games={}, ui_theme='dark', theme_file='', glass_tint=46, notifications_enabled=True, notification_corner='Top right',
-                    notification_seconds=3, notification_screen='', launch_at_login=False, auto_replay=True, close_to_tray=False,
-                    audio_layout="standard", audio_tracks=list(DEFAULT_AUDIO_TRACKS))
+                    games={}, ui_theme='dark', theme_file='', glass_tint=46, notifications_enabled=True, notification_corner='Top right', notification_style='pill',
+                    notification_seconds=3, notification_screen='', launch_at_login=True, login_start_offered=True, auto_replay=True, close_to_tray=False,
+                    audio_layout="standard", audio_tracks=list(DEFAULT_AUDIO_TRACKS), guess_fullscreen_games=False)
     pristine = dict(defaults)
     if os.name != 'nt':
         pristine['encoder'] = defaults['encoder'] = 'CPU H.264 (fallback)'
@@ -50,6 +51,8 @@ def load_settings():
         except (ValueError, UnicodeError):
             saved = {}
             repaired.append('unreadable settings')
+        if saved and 'replay_mode' not in saved:
+            saved['replay_mode'] = 'continuous'  # the default before 2.3; keep what existing installs had
         for key, value in saved.items():
             if key not in pristine:
                 continue
@@ -58,6 +61,8 @@ def load_settings():
                          'obs_x264': 'CPU H.264 (fallback)',
                          **{v: k for k, v in ENCODERS.items()}}.get(str(value), value)
             candidate = {**pristine, key: value}
+            if key == 'hdr':
+                candidate['encoder'] = HDR_ENCODERS[0]  # paired with the saved encoder below, once it is known
             try:
                 expected = pristine[key]
                 if expected is not None and type(value) is not type(expected):
@@ -70,8 +75,15 @@ def load_settings():
                 repaired.append(key)
                 if key == "encoder":
                     defaults[key] = "CPU H.264 (fallback)"
+        if defaults['hdr'] and defaults['encoder'] not in HDR_ENCODERS:
+            defaults['hdr'] = False
+            repaired.append('hdr')
         if 'close_to_tray' not in saved:
             defaults['auto_replay'] = True  # saved before replay started with the app; on until the user changes it
+        if 'login_start_offered' not in saved:
+            # Saved before ClipNest started with Windows by default. Windows reopens apps after an update
+            # restart but not after a shutdown, so switch it on once; unticking it later sticks.
+            defaults['launch_at_login'] = True
         if repaired:
             from datetime import datetime
             import shutil
@@ -148,6 +160,10 @@ def validate(s):
         raise ValueError('Choose a supported appearance.')
     if not 25 <= int(s.get('glass_tint', 46)) <= 85:
         raise ValueError('Glass tint must be between 25 and 85 percent.')
+    if s.get("notification_style", "pill") not in ("pill", "icon"):
+        raise ValueError("Choose a notification style.")
+    if not isinstance(s.get("guess_fullscreen_games", False), bool):
+        raise ValueError("Choose whether unknown fullscreen programs count as games.")
     if s.get("replay_mode", "classic") not in ("classic", "continuous"):
         raise ValueError("Choose a supported replay mode.")
     if s.get("capture_target", "display") not in ("games", "display", "displays", "window", "game"):
@@ -180,7 +196,7 @@ def validate(s):
         raise ValueError("Each audio track needs a different source.")
     if s.get("audio_layout") == "apps" and not sources:
         raise ValueError("Choose at least one audio track.")
-    for key in ("launch_at_login", "auto_replay", "close_to_tray"):
+    for key in ("launch_at_login", "login_start_offered", "auto_replay", "close_to_tray"):
         if type(s.get(key, False)) is not bool:
             raise ValueError("Startup options must be on or off.")
     if s.get("game_audio_only") and s.get("game_audio_track"):
@@ -195,6 +211,10 @@ def validate(s):
         raise ValueError("Replay length must be 5 to 1800 seconds.")
     if s["encoder"] not in ENCODERS:
         raise ValueError("Choose a supported encoder.")
+    if type(s.get("hdr", False)) is not bool:
+        raise ValueError("HDR must be on or off.")
+    if s.get("hdr") and s["encoder"] not in HDR_ENCODERS:
+        raise ValueError("HDR needs an AV1 or HEVC encoder. Choose NVIDIA AV1, AMD AV1 or AMD HEVC, or turn HDR off.")
     for key in ("width", "height"):
         if not 64 <= int(s[key]) <= 4096 or int(s[key]) % 2:
             raise ValueError("Resolution must use even dimensions between 64 and 4096.")

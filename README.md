@@ -25,10 +25,23 @@ Windows screen recorder with instant replay, automatic game folders, a clip gall
 - Games only (the default): records just the game you are playing, never the desktop or other apps. Alt-Tab keeps the game in the clip, a minimized game records black, and the replay never restarts. Games that hide from screen capture, such as VALORANT, are recorded too.
 - Or record one display, all displays stitched into one video, or a single window.
 - Separate Mix, Desktop and Microphone audio tracks, plus an optional track for one app (e.g. Spotify). Optionally record only the game's audio. Push-to-talk and mic controls.
-- Clips are sorted into folders by game automatically.
-- Gallery with search, favorites, tags, a game filter and quick playback.
+- Clips are sorted into folders by game automatically and named by game, day-month-year and time.
+- Gallery with search, favorites, tags, a game filter and quick playback. Left and Right step one frame.
+- Combine clips: select two or more and press Combine. They are joined oldest first, without quality loss when they match, and saved next to the first clip.
 - Editor: trim, crop, colors, per-track volume and muting, export to MKV, MP4, MP3, M4A, WAV or FLAC, or Copy (no re-encode) for instant lossless trims.
-- Black-and-green theme, optional frosted glass, and custom color themes (Settings → Appearance → Save theme template, edit the JSON, then Load theme).
+- Starts instant replay when it opens, can start with Windows, and can keep running in the tray when you close the window (Settings → Startup).
+- Black-and-green theme, optional frosted glass, and loadable themes (see below).
+
+## Themes
+Settings → Appearance → **Load theme** opens a theme's `.json` file; **Built-in colors** goes back to the normal look.
+
+The **Dial** theme in [`themes/dial`](themes/dial) (also in each release) changes more than colors: it uses the Sora font, puts the instant replay ring in the middle of the Capture page, and lists your games in the left menu with a gallery that plays a clip while its game's other clips stay in view.
+
+To make your own, use **Save theme template** and edit the JSON. A theme holds no code, only:
+- `schema_version`: `1` for colors only, `2` to also use the fields below.
+- `name` and `colors` (the template lists every color key).
+- `font` (version 2): a `.ttf` or `.otf` file in the same folder as the theme, up to 2 MB.
+- `layout` (version 2): `classic` or `dial`.
 
 ## Updating and your files
 Quit ClipNest (including the tray icon) and run the newer installer. Settings live in `%LOCALAPPDATA%\ClipNest`; recordings stay in the folder you chose. Uninstalling keeps both.

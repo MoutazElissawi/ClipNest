@@ -8,6 +8,7 @@ The source ZIP does not bundle third-party binaries. The optional installer buil
 - PySide6/Qt for Python: https://doc.qt.io/qtforpython-6/licenses.html
 - psutil: https://github.com/giampaolo/psutil (BSD-3-Clause).
 - NumPy: https://numpy.org (BSD-3-Clause; installed for editor preview and waveform processing).
+- Sora font, used by the Dial theme in themes/dial: https://github.com/google/fonts/tree/main/ofl/sora (SIL Open Font License 1.1; its OFL.txt is kept beside the font).
 
 websocket-client is no longer required. ClipNest is not affiliated with OBS, NVIDIA, Valve, or Epic.
 

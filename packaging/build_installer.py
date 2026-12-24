@@ -12,13 +12,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.1.1'
+VERSION = '2.4.3'
 # Only what the app needs to run, plus its license notices and README.
 PUBLIC_FILES = ('main.py', 'bootstrap.py', 'Launch_ClipNest.pyw', 'Start_ClipNest.bat', 'Launch_Classic_Mode.bat',
                 'requirements.txt', 'LICENSE.txt', 'THIRD_PARTY.md', 'README.md')
 
 
-def copy_public(destination, *, build_sources=True):
+def copy_public(destination, *, build_sources=True, source_release=False):
+    """The installer payload; with source_release, also the regression tests and TESTCASES.md."""
     destination.mkdir(parents=True, exist_ok=True)
     for name in PUBLIC_FILES:
         shutil.copy2(ROOT / name, destination / name)
@@ -28,6 +29,10 @@ def copy_public(destination, *, build_sources=True):
         # GPL: the installer ships its build scripts and launcher source (packaging/, incl. Build_Installer.bat).
         shutil.copytree(ROOT / 'packaging', destination / 'packaging',
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    if source_release:
+        shutil.copy2(ROOT / 'TESTCASES.md', destination / 'TESTCASES.md')
+        shutil.copytree(ROOT / 'tests', destination / 'tests',
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.pytest_cache'))
 
 
 def copy_runtime(base, destination):
@@ -111,7 +116,7 @@ def build(args):
         host_env['PYTHONHOME'] = str(runtime)
         host_env['PYTHONPATH'] = str(payload)
         checked = subprocess.run([str(host_dir / 'clipnest-host.exe'), '-u', '-s', '-c',
-                        'import ssl, ctypes, sys, clipnest.native_host; from pathlib import Path; '
+                        'import ssl, ctypes, sys, clipnest.recorder.native_host; from pathlib import Path; '
                         'assert Path(sys.executable).name == "clipnest-host.exe"; '
                         'print(sys.stdin.readline().strip(), flush=True)'],
                        cwd=payload, env=host_env, check=True, timeout=60,

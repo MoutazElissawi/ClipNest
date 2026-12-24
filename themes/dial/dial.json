@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "name": "Dial",
+  "font": "Sora.ttf",
+  "layout": "dial",
+  "colors": {
+    "background": "#131517",
+    "surface": "#1b1d1f",
+    "raised": "#25282b",
+    "border": "#33373b",
+    "text": "#f2f4f1",
+    "muted": "#a3a9a6",
+    "accent": "#8fe03a",
+    "accent_hover": "#a3ee55",
+    "accent_text": "#0d1906",
+    "selection": "#2a3a1c",
+    "danger": "#c2363f",
+    "danger_hover": "#d9464f"
+  }
+}
