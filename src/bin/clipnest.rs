@@ -2543,3 +2543,48 @@ fn ui_check() -> Result<(), slint::PlatformError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
+
+    /// Screen readers and UI Automation tools (Inspect, pywinauto) see the window only through these roles and labels.
+    #[test]
+    fn controls_are_exposed_to_accessibility_tools() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        // Tall enough that nothing is scrolled away: Slint hides scrolled-away controls from this search, and
+        // AccessKit drops them from Windows UI Automation too, so a tool only finds what is on screen.
+        ui.window().set_size(slint::LogicalSize::new(1480.0, 2000.0));
+        let find = |label: &str, role: AccessibleRole| {
+            ElementHandle::find_by_accessible_label(&ui, label).find(|e| e.accessible_role() == Some(role)).unwrap_or_else(|| {
+                let seen: Vec<String> = ui.root_element().query_descendants().find_all().iter()
+                    .filter(|e| e.accessible_role().is_some_and(|r| r != AccessibleRole::None))
+                    .map(|e| format!("{:?} {:?}", e.accessible_role().unwrap(), e.accessible_label().unwrap_or_default()))
+                    .collect();
+                panic!("no {role:?} labelled {label:?}; the window shows {seen:?}")
+            })
+        };
+
+        assert_eq!(find("Capture", AccessibleRole::Tab).accessible_item_selected(), Some(true));
+        find("Settings", AccessibleRole::Tab).invoke_accessible_default_action();
+        assert_eq!(ui.get_page(), 2);
+        assert_eq!(find("Settings", AccessibleRole::Tab).accessible_item_selected(), Some(true));
+
+        let buttons = ui.root_element().query_descendants().match_accessible_role(AccessibleRole::Button).find_all();
+        assert!(!buttons.is_empty());
+        assert!(buttons.iter().all(|b| b.accessible_label().is_some_and(|l| !l.is_empty())), "a button without a label");
+
+        // The editor: its tabs, a disabled Export until a clip has loaded, and named sliders.
+        ui.set_page(3);
+        find("Filters", AccessibleRole::Tab).invoke_accessible_default_action();
+        assert_eq!(ui.get_editor_tab(), 1);
+        let brightness = find("Brightness", AccessibleRole::Slider);
+        brightness.set_accessible_value("150");
+        assert_eq!(ui.get_brightness(), 150);
+        find("Export", AccessibleRole::Tab).invoke_accessible_default_action();
+        assert_eq!(find("Export", AccessibleRole::Button).accessible_enabled(), Some(false));
+        assert!(ElementHandle::find_by_accessible_label(&ui, "Playhead").any(|e| e.accessible_role() == Some(AccessibleRole::Slider)));
+    }
+}

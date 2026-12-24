@@ -63,10 +63,17 @@ component NavItem inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     callback clicked;
+    // Exposed to UI Automation (screen readers, test tools) as a tab that is selected while active.
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
     height: 36px;
     border-radius: 6px;
     background: active ? Palette.panel : touch.has-hover ? Palette.hover : transparent;
     Text {
+        accessible-role: none; // the tab's own label already says it
         x: 12px;
         width: parent.width - 24px;
         text: root.text;
@@ -87,7 +94,13 @@ component ActionButton inherits Rectangle {
     in property <bool> danger;
     in property <bool> enabled: true;
     in property <length> radius: 8px;
+    // Read out instead of the text when the text alone says nothing (a star, say).
+    in property <string> label;
     callback clicked;
+    accessible-role: button;
+    accessible-label: root.label != "" ? root.label : root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     height: 38px;
     min-width: 150px;
     border-radius: radius;
@@ -95,6 +108,7 @@ component ActionButton inherits Rectangle {
     border-color: Palette.recording-edge;
     background: !enabled ? Palette.disabled : danger ? Palette.recording : primary ? (touch.has-hover ? Palette.accent-hover : Palette.accent) : (touch.has-hover ? Palette.button-hover : Palette.raised);
     Text {
+        accessible-role: none;
         text: root.text;
         color: !root.enabled ? Palette.faint : root.primary && !root.danger ? Palette.on-accent : Palette.bright;
         font-size: 14px;
@@ -113,10 +127,15 @@ component Meter inherits Rectangle {
     in property <float> level;
     in property <length> label-width: 90px;
     in property <brush> groove: Palette.track;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(clamp(root.level, 0, 1) * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
     height: 22px;
     HorizontalLayout {
         spacing: 12px;
-        Text { text: root.label; color: Palette.muted; width: root.label-width; vertical-alignment: center; }
+        Text { accessible-role: none; text: root.label; color: Palette.muted; width: root.label-width; vertical-alignment: center; }
         Rectangle {
             border-radius: 3px;
             background: root.groove;
@@ -151,6 +170,8 @@ component SlideSwitch inherits Rectangle {
     in property <int> index;
     in property <bool> enabled: true;
     callback changed(int);
+    // A radio group: each option below is a radio button that is checked while chosen.
+    accessible-role: radio-group;
     height: 38px;
     border-radius: self.height / 2;
     background: Palette.raised;
@@ -166,6 +187,12 @@ component SlideSwitch inherits Rectangle {
         animate x { duration: 320ms; easing: ease-out-back; }
     }
     for option[i] in root.options: Text {
+        accessible-role: radio-button;
+        accessible-label: option;
+        accessible-checkable: true;
+        accessible-checked: i == root.index;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if (root.enabled && i != root.index) { root.changed(i); } }
         x: 3px + i * root.cell;
         width: root.cell;
         height: root.height;
@@ -212,6 +239,8 @@ component SlideSwitch inherits Rectangle {
 component ReplayDial inherits Rectangle {
     in property <bool> on;
     in property <string> seconds;
+    accessible-role: text;
+    accessible-label: (root.on ? "Replay on" : "Replay off") + ", last " + root.seconds + " s";
     property <length> side: min(self.width, self.height) - 4px;
     property <length> ring: max(10px, self.side * 0.045);
     Rectangle {
@@ -222,12 +251,14 @@ component ReplayDial inherits Rectangle {
         border-color: root.on ? Palette.accent : Palette.raised;
     }
     Image {
+        accessible-role: none; // the dial's label says it all
         source: @image-url("../assets/clipnest.png");
         width: root.side * 0.3;
         height: self.width;
         y: root.height / 2 - self.height * 0.78;
     }
     Text {
+        accessible-role: none;
         y: root.height / 2 + root.side * 0.3 * 0.32;
         text: root.on ? "Replay on" : "Replay off";
         color: root.on ? Palette.accent : Palette.muted;
@@ -235,6 +266,7 @@ component ReplayDial inherits Rectangle {
         font-weight: 700;
     }
     Text {
+        accessible-role: none;
         y: root.height / 2 + root.side * 0.3 * 0.32 + root.side * 0.09;
         text: "Last " + root.seconds + " s";
         color: Palette.muted;
@@ -247,7 +279,18 @@ component ReplayDial inherits Rectangle {
 component GainSlider inherits Rectangle {
     in-out property <int> value;
     in property <int> maximum: 200;
+    // What the slider sets, for screen readers and test tools ("Brightness", "Mic volume").
+    in property <string> label;
     callback released(int);
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 10;
+    accessible-action-increment => { root.value = min(root.maximum, root.value + 10); root.released(root.value); }
+    accessible-action-decrement => { root.value = max(0, root.value - 10); root.released(root.value); }
+    accessible-action-set-value(v) => { root.value = clamp(round(v.to-float()), 0, root.maximum); root.released(root.value); }
     height: 20px;
     property <length> knob: 16px;
     function pick(x: length) { root.value = clamp(round((x - root.knob / 2) / (root.width - root.knob) * root.maximum), 0, root.maximum); }
@@ -285,6 +328,16 @@ component Timeline inherits Rectangle {
     in property <float> trim-start;
     in property <float> trim-end;
     callback scrub(float);
+    // The playhead as a slider in seconds; the arrow-key actions move it a second.
+    accessible-role: slider;
+    accessible-label: "Playhead";
+    accessible-value: round(root.playhead * 10) / 10;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.duration;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.scrub(min(root.duration, root.playhead + 1)); }
+    accessible-action-decrement => { root.scrub(max(0, root.playhead - 1)); }
+    accessible-action-set-value(v) => { root.scrub(clamp(v.to-float(), 0, root.duration)); }
     height: 44px;
     border-radius: 6px;
     background: Palette.track;
@@ -361,13 +414,15 @@ component DialCard inherits Rectangle {
     border-width: 1px;
     border-color: Palette.border;
     border-radius: 16px;
+    accessible-role: groupbox;
+    accessible-label: root.heading;
     VerticalLayout {
         padding-left: 16px;
         padding-right: 16px;
         padding-top: 14px;
         padding-bottom: 16px;
         spacing: 10px;
-        Text { text: root.heading; color: Palette.muted; font-weight: 600; }
+        Text { accessible-role: none; text: root.heading; color: Palette.muted; font-weight: 600; }
         @children
     }
 }
@@ -839,6 +894,7 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 Text { text: "Gain"; color: Palette.muted; vertical-alignment: center; }
                                 GainSlider {
+                                    label: "Microphone gain";
                                     y: (parent.height - self.height) / 2;
                                     value <=> root.mic-gain;
                                     released(v) => { root.mic-gain-changed(v); }
@@ -911,6 +967,12 @@ export component AppWindow inherits Window {
                 Card {
                     ListView {
                         for clip in root.clips: Rectangle {
+                            // Named after its clip, so the Edit, Folder and Delete buttons inside tell rows apart.
+                            accessible-role: list-item;
+                            accessible-label: clip.name;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: clip.selected;
+                            accessible-action-default => { root.open-clip(clip.path); }
                             height: 76px;
                             background: row-touch.has-hover ? Palette.row-hover : transparent;
                             row-touch := TouchArea {
@@ -943,7 +1005,7 @@ export component AppWindow inherits Window {
                                 Text { text: clip.size; color: Palette.muted; width: 80px; horizontal-alignment: right; vertical-alignment: center; }
                                 VerticalLayout {
                                     alignment: center;
-                                    ActionButton { text: clip.favorite ? "★" : "☆"; min-width: 36px; max-width: 36px; height: 32px; clicked => { root.toggle-favourite(clip.path); } }
+                                    ActionButton { text: clip.favorite ? "★" : "☆"; label: clip.favorite ? "Remove from favourites" : "Add to favourites"; min-width: 36px; max-width: 36px; height: 32px; clicked => { root.toggle-favourite(clip.path); } }
                                 }
                                 VerticalLayout {
                                     alignment: center;
@@ -1094,7 +1156,7 @@ export component AppWindow inherits Window {
                                     for track[i] in root.tracks: HorizontalLayout {
                                         spacing: 6px;
                                         CheckBox { text: track.title; checked: track.include; width: 92px; toggled => { root.track-include(i, self.checked); } }
-                                        GainSlider { y: (parent.height - self.height) / 2; value: track.gain; released(v) => { root.track-gain(i, v); } }
+                                        GainSlider { label: track.title + " volume"; y: (parent.height - self.height) / 2; value: track.gain; released(v) => { root.track-gain(i, v); } }
                                         Text { text: track.gain + "%"; color: Palette.text; width: 40px; horizontal-alignment: right; vertical-alignment: center; }
                                         // Opens this track's waveform for muting parts of it.
                                         ActionButton { text: track.muted > 0 ? track.muted + " muted" : "Mute"; min-width: 64px; max-width: 76px; height: 28px; clicked => { root.pick-wave-track(i); } }
@@ -1107,9 +1169,9 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     Text { text: "Filters"; color: Palette.bright; font-weight: 600; }
                                     HorizontalLayout { spacing: 8px; Text { text: "Crop"; color: Palette.muted; width: 80px; vertical-alignment: center; } ComboBox { model: ["Off", "16:9", "9:16", "1:1", "Custom (drag on the picture)"]; current-index <=> root.crop-index; selected => { root.filters-changed(); } } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Brightness"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.brightness; released(v) => { root.filters-changed(); } } Text { text: (root.brightness - 100) + ""; color: Palette.text; width: 36px; horizontal-alignment: right; } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Contrast"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.contrast; released(v) => { root.filters-changed(); } } Text { text: root.contrast + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Saturation"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { y: (parent.height - self.height) / 2; value <=> root.saturation; released(v) => { root.filters-changed(); } } Text { text: root.saturation + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Brightness"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { label: "Brightness"; y: (parent.height - self.height) / 2; value <=> root.brightness; released(v) => { root.filters-changed(); } } Text { text: (root.brightness - 100) + ""; color: Palette.text; width: 36px; horizontal-alignment: right; } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Contrast"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { label: "Contrast"; y: (parent.height - self.height) / 2; value <=> root.contrast; released(v) => { root.filters-changed(); } } Text { text: root.contrast + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Saturation"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { label: "Saturation"; y: (parent.height - self.height) / 2; value <=> root.saturation; released(v) => { root.filters-changed(); } } Text { text: root.saturation + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
                                     Text { text: "Colours show in the export and in Preview export."; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
                                     HorizontalLayout { alignment: start; ActionButton { text: "Reset filters"; min-width: 120px; height: 30px; clicked => { root.reset-filters(); } } }
                                 }

@@ -99,3 +99,9 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
 - 2026-12-24 (Claude): the user retested the live-test fixes and they work. Landed as one commit per fix (dialog owners,
   toast slide/fade, Go to start/end, editor tabs + window growth) plus tests/live_engine.rs, so each is a clean before/after
   point for the planned checker. The 5 s recording that came out 3.3 s is still open. main is now pushed to GitHub's `rust` branch.
+- 2026-12-24 (Claude): accessibility. The custom Slint components had no accessible properties, so UI Automation tools
+  (Inspect, pywinauto) and screen readers saw no buttons. Tabs, buttons (with labels such as "Add to favourites" for the
+  star), radio groups for the switches, named sliders, level meters, the replay dial and named clip rows are now exposed.
+  `controls_are_exposed_to_accessibility_tools` checks them headlessly (i-slint-backend-testing dev-dependency; build.rs
+  emits Slint debug info in debug builds). Controls scrolled out of view stay invisible to UI Automation (AccessKit drops
+  hidden nodes), so a checker must bring a control on screen first. Not yet exposed: the crop drag and waveform selection.

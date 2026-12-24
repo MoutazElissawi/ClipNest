@@ -43,3 +43,7 @@ codegen-units = 4
 
 [build-dependencies]
 slint-build = "1.19.1"
+
+[dev-dependencies]
+# Slint's headless testing backend, for the accessibility test; it must match slint's version exactly.
+i-slint-backend-testing = "=1.19.1"

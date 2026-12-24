@@ -781,6 +781,7 @@ name = "clipnest"
 version = "3.0.0-alpha.1"
 dependencies = [
  "chrono",
+ "i-slint-backend-testing",
  "image",
  "libloading 0.8.9",
  "regex-lite",
