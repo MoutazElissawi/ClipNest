@@ -1941,12 +1941,6 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
         }
     });
     let weak = ui.as_weak();
-    ui.on_step(move |by| {
-        if let Some(ui) = weak.upgrade() {
-            seek(&ui, (ui.get_playhead() + by) as f64);
-        }
-    });
-    let weak = ui.as_weak();
     let a = app.clone();
     ui.on_set_start(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -1991,6 +1985,18 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
         }
     });
     ui.on_cancel_export(|| EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst));
+    let weak = ui.as_weak();
+    ui.on_go_to_start(move || {
+        if let Some(ui) = weak.upgrade() {
+            seek(&ui, ui.get_trim_start() as f64);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_go_to_end(move || {
+        if let Some(ui) = weak.upgrade() {
+            seek(&ui, ui.get_trim_end() as f64);
+        }
+    });
     let weak = ui.as_weak();
     ui.on_toggle_play(move || {
         let Some(ui) = weak.upgrade() else { return };

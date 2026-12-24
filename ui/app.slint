@@ -612,7 +612,6 @@ export component AppWindow inherits Window {
     callback edit-clip(string);
     callback close-editor();
     callback scrub(float);
-    callback step(float);
     callback set-start();
     callback set-end();
     callback track-include(int, bool);
@@ -635,6 +634,8 @@ export component AppWindow inherits Window {
     callback open-recent(int);
     callback remix-changed();
     callback step-frame(int);
+    callback go-to-start();
+    callback go-to-end();
     callback crop-dragged(float, float, float, float);
     callback apply-settings();
     callback load-theme();
@@ -1043,16 +1044,16 @@ export component AppWindow inherits Window {
                             Text { text: root.playhead-text; color: Palette.bright; font-weight: 600; width: 80px; vertical-alignment: center; }
                             ActionButton { text: root.playing ? "Pause" : "Play"; primary: true; min-width: 80px; height: 32px; enabled: root.editor-loaded; clicked => { root.toggle-play(); } }
                             ActionButton { text: "Play selection"; min-width: 120px; height: 32px; enabled: root.editor-loaded; clicked => { root.play-selection(); } }
+                            ActionButton { text: "-1 frame"; min-width: 76px; height: 32px; enabled: root.editor-loaded; clicked => { root.step-frame(-1); } }
+                            ActionButton { text: "+1 frame"; min-width: 76px; height: 32px; enabled: root.editor-loaded; clicked => { root.step-frame(1); } }
                             Rectangle { }
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            ActionButton { text: "-1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(-1); } }
-                            ActionButton { text: "+1 s"; min-width: 60px; height: 32px; enabled: root.editor-loaded; clicked => { root.step(1); } }
-                            ActionButton { text: "-1 frame"; min-width: 76px; height: 32px; enabled: root.editor-loaded; clicked => { root.step-frame(-1); } }
-                            ActionButton { text: "+1 frame"; min-width: 76px; height: 32px; enabled: root.editor-loaded; clicked => { root.step-frame(1); } }
                             ActionButton { text: "Set start"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-start(); } }
+                            ActionButton { text: "Go to start"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.go-to-start(); } }
                             ActionButton { text: "Set end"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.set-end(); } }
+                            ActionButton { text: "Go to end"; min-width: 100px; height: 32px; enabled: root.editor-loaded; clicked => { root.go-to-end(); } }
                             Rectangle { }
                         }
                         Text { text: root.trim-text; color: Palette.muted; }
@@ -1128,7 +1129,7 @@ export component AppWindow inherits Window {
                                     Text { text: "Default folder: " + root.export-folder; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        ActionButton { text: root.exporting ? "Exporting..." : "Export..."; primary: true; enabled: root.editor-loaded && !root.exporting; min-width: 0; clicked => { root.export-clip(); } }
+                                        ActionButton { text: root.exporting ? "Exporting..." : "Export"; primary: true; enabled: root.editor-loaded && !root.exporting; min-width: 0; clicked => { root.export-clip(); } }
                                         if root.exporting: ActionButton { text: "Cancel"; min-width: 0; clicked => { root.cancel-export(); } }
                                     }
                                     HorizontalLayout {
