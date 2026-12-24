@@ -70,6 +70,14 @@ macro_rules! obs_api {
                     .map_err(|_| format!("Missing libobs export: {}", stringify!($name)))?;)*
                 Ok(Api { _lib: lib, $($name,)* })
             }
+
+            /// A libobs whose every function does nothing and returns zero (null, false), for tests without OBS.
+            /// Tests swap in the functions they need.
+            #[cfg(test)]
+            pub fn fake() -> Api {
+                $(unsafe extern "C" fn $name($(_: $arg),*) $(-> $ret)? { std::mem::zeroed() })*
+                Api { _lib: libloading::os::windows::Library::this().unwrap().into(), $($name,)* }
+            }
         }
     };
 }

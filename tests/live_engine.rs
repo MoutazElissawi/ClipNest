@@ -140,5 +140,9 @@ fn replay_save_record_and_shutdown_with_the_users_settings() {
                  info.video["codec_name"], info.video["width"], info.video["height"], info.audio.len(),
                  info.audio.iter().map(|a| a["tags"]["title"].as_str().unwrap_or("?").to_string()).collect::<Vec<_>>());
         assert!(info.duration > 3.0, "The {what} is too short: {:.1} s", info.duration);
+        if what == "recording" {
+            // ffprobe's format duration. Sharing the replay's encoder made it wait for a keyframe: 5 s became 3.3 s.
+            assert!((info.duration - 5.0).abs() <= 0.3, "The 5 s recording lasts {:.2} s", info.duration);
+        }
     }
 }

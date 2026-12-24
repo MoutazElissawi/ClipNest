@@ -460,15 +460,21 @@ impl Host {
             return Err(format!("{label} is unavailable. Stop replay and select another encoder in Settings."));
         }
         let video_settings = config::video_encoder_settings(&s);
-        eprintln!("Video encoder settings: {video_settings}; one shared video encoder for replay + recording");
-        let data = l.data(&video_settings)?;
-        let video = unsafe { (l.obs_video_encoder_create)(c(encoder_id).as_ptr(), c"ClipNest Video".as_ptr(), data.pointer, std::ptr::null_mut()) };
-        drop(data);
-        if video.is_null() {
-            return Err("Video encoder creation failed.".into());
+        eprintln!("Video encoder settings: {video_settings}; one video encoder each for recording and replay");
+        // libobs gives an output that joins an encoder already running no video until that encoder's next
+        // keyframe (keyint_sec 2), so a recording sharing the replay's encoder lost up to 2 s at its start.
+        let mut videos: [P; 2] = [std::ptr::null_mut(); 2];
+        for kind in [RECORD, REPLAY] {
+            let data = l.data(&video_settings)?;
+            let video = unsafe { (l.obs_video_encoder_create)(c(encoder_id).as_ptr(), c(&format!("ClipNest {} video", KINDS[kind])).as_ptr(), data.pointer, std::ptr::null_mut()) };
+            drop(data);
+            if video.is_null() {
+                return Err("Video encoder creation failed.".into());
+            }
+            self.encoders.push(video);
+            unsafe { (l.obs_encoder_set_video)(video, (l.obs_get_video)()) };
+            videos[kind] = video;
         }
-        self.encoders.push(video);
-        unsafe { (l.obs_encoder_set_video)(video, (l.obs_get_video)()) };
         let games = s.get("capture_target").and_then(Value::as_str) == Some("games");
         let (names, mixers): (Vec<String>, Vec<usize>) = match config::track_layout(&s) {
             // One track per app: the chosen sources in order, each on its own mixer.
@@ -517,7 +523,7 @@ impl Host {
             }
             self.outputs[kind] = output;
             unsafe {
-                (l.obs_output_set_video_encoder)(output, video);
+                (l.obs_output_set_video_encoder)(output, videos[kind]);
                 for (index, encoder) in audio.iter().enumerate() {
                     (l.obs_output_set_audio_encoder)(output, *encoder, index);
                 }
@@ -1030,4 +1036,57 @@ pub fn serve(input: impl std::io::BufRead, shared: Arc<Shared>) {
         }
     }
     let _ = host.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::obs::S;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static HANDLES: AtomicUsize = AtomicUsize::new(1);
+    /// (output, video encoder) pairs as the host wired them.
+    static WIRED: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn handle(_: S, _: S, _: P, _: P) -> P {
+        HANDLES.fetch_add(1, Ordering::SeqCst) as P
+    }
+
+    unsafe extern "C" fn audio_handle(_: S, _: S, _: P, _: usize, _: P) -> P {
+        HANDLES.fetch_add(1, Ordering::SeqCst) as P
+    }
+
+    unsafe extern "C" fn data(_: S) -> P {
+        HANDLES.fetch_add(1, Ordering::SeqCst) as P
+    }
+
+    unsafe extern "C" fn encoder_types(index: usize, id: *mut S) -> bool {
+        *id = c"obs_nvenc_h264_tex".as_ptr();
+        index == 0
+    }
+
+    unsafe extern "C" fn set_video_encoder(output: P, encoder: P) {
+        WIRED.lock().unwrap().push((output as usize, encoder as usize));
+    }
+
+    /// libobs gives an output that joins an encoder already running for another output no video until that
+    /// encoder's next keyframe (keyint_sec 2), so a recording started during replay lost up to 2 s (5 s -> 3.3 s).
+    #[test]
+    fn recording_and_replay_have_their_own_video_encoders() {
+        let mut api = Api::fake();
+        api.obs_video_encoder_create = handle;
+        api.obs_output_create = handle;
+        api.obs_audio_encoder_create = audio_handle;
+        api.obs_data_create_from_json = data;
+        api.obs_enum_encoder_types = encoder_types;
+        api.obs_output_set_video_encoder = set_video_encoder;
+        let mut host = Host::new(Shared::new(Box::new(std::io::sink())));
+        host.api = Some(Box::leak(Box::new(api)));
+        host.settings = config::defaults();
+        host.make_outputs().unwrap();
+        let wired = WIRED.lock().unwrap();
+        let video = |kind: usize| wired.iter().find(|(output, _)| *output == host.outputs[kind] as usize).map(|(_, e)| *e);
+        assert!(video(RECORD).is_some() && video(REPLAY).is_some(), "both outputs get a video encoder: {wired:?}");
+        assert_ne!(video(RECORD), video(REPLAY), "the recording shares the replay's video encoder");
+    }
 }
