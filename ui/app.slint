@@ -718,6 +718,7 @@ export component AppWindow inherits Window {
                 // The Dial keeps its games in the left menu; each opens its clips.
                 if root.dial: Text { text: "Games"; color: Palette.faint; font-size: 12px; height: 28px; vertical-alignment: bottom; }
                 if root.dial: ListView {
+                    accessible-label: "Games";
                     for game[i] in root.games: NavItem {
                         text: game;
                         active: root.page == 1 && root.game-index == i;
@@ -788,7 +789,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 12px;
                                 Text { text: "Microphone"; color: Palette.muted; width: 90px; vertical-alignment: center; }
-                                ComboBox {
+                                ComboBox { accessible-label: "Microphone";
                                     model: ["Always on", "Push to talk", "Muted"];
                                     current-index <=> root.mic-mode;
                                     selected => { root.mic-mode-changed(self.current-index); }
@@ -940,14 +941,14 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 12px;
-                    ComboBox { width: 240px; model: root.games; current-index <=> root.game-index; selected => { root.filter-clips(); } }
-                    LineEdit { placeholder-text: "Search names, dates and tags"; text <=> root.query; edited => { root.filter-clips(); } }
+                    ComboBox { accessible-label: "Game"; width: 240px; model: root.games; current-index <=> root.game-index; selected => { root.filter-clips(); } }
+                    LineEdit { accessible-label: "Search clips"; placeholder-text: "Search names, dates and tags"; text <=> root.query; edited => { root.filter-clips(); } }
                     CheckBox { text: "Favourites only"; checked <=> root.favourites-only; toggled => { root.filter-clips(); } }
                 }
                 if root.selected-count > 0: HorizontalLayout {
                     spacing: 10px;
                     Text { text: root.selected-count + " selected"; color: Palette.bright; vertical-alignment: center; width: 90px; }
-                    LineEdit { placeholder-text: "Tags, separated by commas"; text <=> root.tags-edit; accepted => { root.save-tags(); } }
+                    LineEdit { accessible-label: "Tags for the selected clips"; placeholder-text: "Tags, separated by commas"; text <=> root.tags-edit; accepted => { root.save-tags(); } }
                     ActionButton { text: "Save tags"; min-width: 110px; height: 32px; clicked => { root.save-tags(); } }
                     ActionButton {
                         text: root.combining ? "Combining..." : root.selected-count > 1 ? "Combine " + root.selected-count + " clips" : "Combine";
@@ -966,6 +967,7 @@ export component AppWindow inherits Window {
                 }
                 Card {
                     ListView {
+                        accessible-label: "Clips";
                         for clip in root.clips: Rectangle {
                             // Named after its clip, so the Edit, Folder and Delete buttons inside tell rows apart.
                             accessible-role: list-item;
@@ -985,6 +987,7 @@ export component AppWindow inherits Window {
                                 padding-bottom: 8px;
                                 spacing: 10px;
                                 CheckBox {
+                                    accessible-label: "Select " + clip.name;
                                     width: 24px;
                                     checked: clip.selected;
                                     toggled => { root.select-clip(clip.path, self.checked); }
@@ -1041,7 +1044,7 @@ export component AppWindow inherits Window {
                         Text { text: "Editor"; color: Palette.bright; font-size: 24px; font-weight: 700; }
                         Text { text: root.editor-name; color: Palette.muted; overflow: elide; }
                     }
-                    ComboBox { width: 240px; model: root.recent-names; current-index <=> root.recent-index; enabled: !root.exporting; selected => { root.open-recent(self.current-index); } }
+                    ComboBox { accessible-label: "Recent clips"; width: 240px; model: root.recent-names; current-index <=> root.recent-index; enabled: !root.exporting; selected => { root.open-recent(self.current-index); } }
                     ActionButton { text: "Back to clips"; min-width: 140px; horizontal-stretch: 0; enabled: !root.exporting; clicked => { root.close-editor(); } }
                 }
                 HorizontalLayout {
@@ -1168,7 +1171,7 @@ export component AppWindow inherits Window {
                                     padding: 16px;
                                     spacing: 8px;
                                     Text { text: "Filters"; color: Palette.bright; font-weight: 600; }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Crop"; color: Palette.muted; width: 80px; vertical-alignment: center; } ComboBox { model: ["Off", "16:9", "9:16", "1:1", "Custom (drag on the picture)"]; current-index <=> root.crop-index; selected => { root.filters-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Crop"; color: Palette.muted; width: 80px; vertical-alignment: center; } ComboBox { accessible-label: "Crop"; model: ["Off", "16:9", "9:16", "1:1", "Custom (drag on the picture)"]; current-index <=> root.crop-index; selected => { root.filters-changed(); } } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Brightness"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { label: "Brightness"; y: (parent.height - self.height) / 2; value <=> root.brightness; released(v) => { root.filters-changed(); } } Text { text: (root.brightness - 100) + ""; color: Palette.text; width: 36px; horizontal-alignment: right; } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Contrast"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { label: "Contrast"; y: (parent.height - self.height) / 2; value <=> root.contrast; released(v) => { root.filters-changed(); } } Text { text: root.contrast + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
                                     HorizontalLayout { spacing: 8px; Text { text: "Saturation"; color: Palette.muted; width: 80px; vertical-alignment: center; } GainSlider { label: "Saturation"; y: (parent.height - self.height) / 2; value <=> root.saturation; released(v) => { root.filters-changed(); } } Text { text: root.saturation + "%"; color: Palette.text; width: 36px; horizontal-alignment: right; } }
@@ -1181,20 +1184,20 @@ export component AppWindow inherits Window {
                                     padding: 16px;
                                     spacing: 8px;
                                     Text { text: "Export"; color: Palette.bright; font-weight: 600; }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Preset"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.preset-names; current-index <=> root.preset-index; selected => { root.apply-preset(self.current-index); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Preset"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { accessible-label: "Preset"; model: root.preset-names; current-index <=> root.preset-index; selected => { root.apply-preset(self.current-index); } } }
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        LineEdit { placeholder-text: "Preset name"; text <=> root.preset-name; }
+                                        LineEdit { accessible-label: "Preset name"; placeholder-text: "Preset name"; text <=> root.preset-name; }
                                         ActionButton { text: "Save"; min-width: 56px; height: 30px; horizontal-stretch: 0; clicked => { root.save-preset(); } }
                                         ActionButton { text: "Delete"; min-width: 64px; height: 30px; horizontal-stretch: 0; clicked => { root.delete-preset(); } }
                                     }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Format"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["MP4", "MKV"]; current-index <=> root.export-format-index; selected => { root.export-changed(); } } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Encoder"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.export-encoders; current-index <=> root.export-encoder-index; selected => { root.export-changed(); } } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 90px; vertical-alignment: center; } LineEdit { text <=> root.export-bitrate; edited => { root.export-changed(); } } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Size"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.resolution-names; current-index <=> root.resolution-index; selected => { root.export-changed(); } } }
-                                    HorizontalLayout { spacing: 8px; Text { text: "Frame rate"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: root.fps-names; current-index <=> root.fps-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Format"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { accessible-label: "Format"; model: ["MP4", "MKV"]; current-index <=> root.export-format-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Encoder"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { accessible-label: "Encoder"; model: root.export-encoders; current-index <=> root.export-encoder-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 90px; vertical-alignment: center; } LineEdit { accessible-label: "Bitrate (Kbps)"; text <=> root.export-bitrate; edited => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Size"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { accessible-label: "Size"; model: root.resolution-names; current-index <=> root.resolution-index; selected => { root.export-changed(); } } }
+                                    HorizontalLayout { spacing: 8px; Text { text: "Frame rate"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { accessible-label: "Frame rate"; model: root.fps-names; current-index <=> root.fps-index; selected => { root.export-changed(); } } }
                                     CheckBox { text: "Allow upscaling smaller footage"; checked <=> root.upscale; toggled => { root.export-changed(); } }
-                                    if root.clip-hdr: HorizontalLayout { spacing: 8px; Text { text: "HDR"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { model: ["SDR copy for sharing", "Keep HDR (AV1 or HEVC)"]; current-index <=> root.hdr-index; selected => { root.export-changed(); } } }
+                                    if root.clip-hdr: HorizontalLayout { spacing: 8px; Text { text: "HDR"; color: Palette.muted; width: 90px; vertical-alignment: center; } ComboBox { accessible-label: "HDR"; model: ["SDR copy for sharing", "Keep HDR (AV1 or HEVC)"]; current-index <=> root.hdr-index; selected => { root.export-changed(); } } }
                                     Text { text: root.export-estimate; color: Palette.muted; wrap: word-wrap; }
                                     Text { text: "Default folder: " + root.export-folder; color: Palette.faint; font-size: 12px; wrap: word-wrap; }
                                     HorizontalLayout {
@@ -1227,64 +1230,64 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 padding: 20px;
                                 spacing: 10px;
-                                HorizontalLayout { spacing: 12px; Text { text: "Clips folder"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.output; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Library limit (GB, advisory)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.storage-limit; placeholder-text: "0 for no limit"; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Capture"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Games only", "Display", "All displays", "Window", "Game"]; current-index <=> root.capture-index; } }
-                                if root.capture-index == 1: HorizontalLayout { spacing: 12px; Text { text: "Display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.monitor-names; current-index <=> root.monitor-index; } }
-                                if root.capture-index >= 3: HorizontalLayout { spacing: 12px; Text { text: "Window"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.window-names; current-index <=> root.window-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Clips folder"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Clips folder"; text <=> root.output; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Library limit (GB, advisory)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Library limit (GB, advisory)"; text <=> root.storage-limit; placeholder-text: "0 for no limit"; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Capture"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Capture"; model: ["Games only", "Display", "All displays", "Window", "Game"]; current-index <=> root.capture-index; } }
+                                if root.capture-index == 1: HorizontalLayout { spacing: 12px; Text { text: "Display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Display"; model: root.monitor-names; current-index <=> root.monitor-index; } }
+                                if root.capture-index >= 3: HorizontalLayout { spacing: 12px; Text { text: "Window"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Window"; model: root.window-names; current-index <=> root.window-index; } }
                                 if root.capture-index == 1 || root.capture-index == 2: HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Display method"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox { model: ["Windows Graphics Capture", "Automatic", "DXGI Desktop Duplication"]; current-index <=> root.display-method-index; }
+                                    ComboBox { accessible-label: "Display method"; model: ["Windows Graphics Capture", "Automatic", "DXGI Desktop Duplication"]; current-index <=> root.display-method-index; }
                                 }
                                 if root.capture-index == 1 || root.capture-index == 2: CheckBox { text: "Hook games that hide from display capture"; checked <=> root.game-layer; }
                                 if root.capture-index == 3: HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Window method"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox { model: ["Windows Graphics Capture", "Automatic", "BitBlt"]; current-index <=> root.window-method-index; }
+                                    ComboBox { accessible-label: "Window method"; model: ["Windows Graphics Capture", "Automatic", "BitBlt"]; current-index <=> root.window-method-index; }
                                 }
                                 if root.capture-index == 0: CheckBox { text: "Treat unknown fullscreen programs as games"; checked <=> root.guess-fullscreen-games; }
                                 HorizontalLayout {
                                     alignment: start;
                                     ActionButton { text: "Refresh capture devices"; min-width: 170px; enabled: root.connected; clicked => { root.refresh-devices(); } }
                                 }
-                                HorizontalLayout { spacing: 12px; Text { text: "Microphone"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.mic-names; current-index <=> root.mic-index; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Desktop audio"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: root.output-names; current-index <=> root.output-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Microphone"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Microphone"; model: root.mic-names; current-index <=> root.mic-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Desktop audio"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Desktop audio"; model: root.output-names; current-index <=> root.output-index; } }
                                 HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Audio tracks"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox { model: ["Standard", "One track per app"]; current-index <=> root.recording-audio-layout-index; }
+                                    ComboBox { accessible-label: "Audio tracks"; model: ["Standard", "One track per app"]; current-index <=> root.recording-audio-layout-index; }
                                 }
                                 if root.recording-audio-layout-index == 0 && root.capture-index == 0: HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Game audio"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox { model: ["Everything you hear", "Only the game", "Everything, plus the game on its own track"]; current-index <=> root.game-audio-index; }
+                                    ComboBox { accessible-label: "Game audio"; model: ["Everything you hear", "Only the game", "Everything, plus the game on its own track"]; current-index <=> root.game-audio-index; }
                                 }
                                 if root.recording-audio-layout-index == 0: HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Application track"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox { model: root.recording-app-labels; current-index <=> root.recording-app-index; }
+                                    ComboBox { accessible-label: "Application track"; model: root.recording-app-labels; current-index <=> root.recording-app-index; }
                                 }
                                 if root.recording-audio-layout-index == 1: VerticalLayout {
                                     spacing: 8px;
                                     for source[i] in root.recording-track-indices: HorizontalLayout {
                                         spacing: 12px;
                                         Text { text: "Track " + (i + 1); color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                        ComboBox {
+                                        ComboBox { accessible-label: "Track " + (i + 1);
                                             model: root.recording-track-labels;
                                             current-index: source;
                                             selected => { root.select-recording-track(i, self.current-index); }
                                         }
                                     }
                                 }
-                                HorizontalLayout { spacing: 12px; Text { text: "Audio bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.recording-audio-bitrate; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Mic bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.recording-mic-bitrate; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Replay mode"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Classic (in memory)", "Continuous (on disk)"]; current-index <=> root.replay-mode-index; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Replay length (seconds)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-seconds; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Audio bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Audio bitrate (Kbps)"; text <=> root.recording-audio-bitrate; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Mic bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Mic bitrate (Kbps)"; text <=> root.recording-mic-bitrate; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Replay mode"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Replay mode"; model: ["Classic (in memory)", "Continuous (on disk)"]; current-index <=> root.replay-mode-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Replay length (seconds)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Replay length (seconds)"; text <=> root.replay-seconds; } }
                                 HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Encoder"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox {
+                                    ComboBox { accessible-label: "Encoder";
                                         model: root.encoders; current-index <=> root.encoder-index;
                                         selected => { if !root.recording-hdr-supported { root.record-hdr = false; } }
                                     }
@@ -1292,31 +1295,31 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "NVIDIA effort"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox { model: ["Fastest · P1", "Efficient · P3", "Balanced · P4", "Quality · P5"]; current-index <=> root.nvenc-preset-index; enabled: root.encoder-index == 0 || root.encoder-index == 1; }
+                                    ComboBox { accessible-label: "NVIDIA effort"; model: ["Fastest · P1", "Efficient · P3", "Balanced · P4", "Quality · P5"]; current-index <=> root.nvenc-preset-index; enabled: root.encoder-index == 0 || root.encoder-index == 1; }
                                 }
                                 CheckBox { text: "Record in HDR (10-bit)"; checked <=> root.record-hdr; enabled: root.recording-hdr-supported; }
                                 HorizontalLayout {
                                     spacing: 12px;
                                     Text { text: "Resolution"; color: Palette.muted; width: 180px; vertical-alignment: center; }
-                                    ComboBox {
+                                    ComboBox { accessible-label: "Resolution";
                                         model: ["3840 × 2160", "2560 × 1440", "1920 × 1080", "1600 × 900", "1280 × 720", "Custom"];
                                         current-index <=> root.recording-size-index;
                                         selected => { root.recording-size-changed(self.current-index); }
                                     }
-                                    if root.recording-size-index == 5: LineEdit { text <=> root.recording-width; placeholder-text: "Width"; min-width: 64px; }
-                                    if root.recording-size-index == 5: LineEdit { text <=> root.recording-height; placeholder-text: "Height"; min-width: 64px; }
+                                    if root.recording-size-index == 5: LineEdit { accessible-label: "Width"; text <=> root.recording-width; placeholder-text: "Width"; min-width: 64px; }
+                                    if root.recording-size-index == 5: LineEdit { accessible-label: "Height"; text <=> root.recording-height; placeholder-text: "Height"; min-width: 64px; }
                                 }
-                                HorizontalLayout { spacing: 12px; Text { text: "Frame rate"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.fps; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.bitrate; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Save replay shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.replay-key; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Record shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.record-key; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Push-to-talk key"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.ptt-key; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Frame rate"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Frame rate"; text <=> root.fps; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Bitrate (Kbps)"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Bitrate (Kbps)"; text <=> root.bitrate; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Save replay shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Save replay shortcut"; text <=> root.replay-key; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Record shortcut"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Record shortcut"; text <=> root.record-key; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Push-to-talk key"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Push-to-talk key"; text <=> root.ptt-key; } }
                                 CheckBox { text: "Start ClipNest when you sign in to Windows"; checked <=> root.launch-at-login; }
                                 CheckBox { text: "Start the engine and replay whenever ClipNest opens"; checked <=> root.auto-replay; }
                                 CheckBox { text: "Keep ClipNest running in the tray when its window is closed"; checked <=> root.close-to-tray; }
                                 CheckBox { text: "Show notifications"; checked <=> root.notifications-enabled; }
-                                HorizontalLayout { spacing: 12px; Text { text: "Notification corner"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { model: ["Top right", "Top left", "Bottom right", "Bottom left"]; current-index <=> root.corner-index; } }
-                                HorizontalLayout { spacing: 12px; Text { text: "Notification seconds"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { text <=> root.notification-seconds; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Notification corner"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Notification corner"; model: ["Top right", "Top left", "Bottom right", "Bottom left"]; current-index <=> root.corner-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Notification seconds"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Notification seconds"; text <=> root.notification-seconds; } }
                                 HorizontalLayout { alignment: start; ActionButton { text: "Apply"; primary: true; width: 140px; clicked => { root.apply-settings(); } } }
                             }
                         }

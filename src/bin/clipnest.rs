@@ -2567,14 +2567,23 @@ mod tests {
             })
         };
 
+        // Every control a tool can act on has a name; built-in widgets (ComboBox, LineEdit) get none by themselves.
+        let unnamed = || -> Vec<String> {
+            ui.root_element().query_descendants().find_all().iter()
+                .filter(|e| matches!(e.accessible_role(), Some(AccessibleRole::Button | AccessibleRole::Checkbox
+                    | AccessibleRole::Combobox | AccessibleRole::Slider | AccessibleRole::Tab | AccessibleRole::TextInput)))
+                .filter(|e| !e.accessible_label().is_some_and(|l| !l.is_empty()))
+                .map(|e| format!("{:?} showing {:?}", e.accessible_role().unwrap(), e.accessible_value().unwrap_or_default()))
+                .collect()
+        };
+
         assert_eq!(find("Capture", AccessibleRole::Tab).accessible_item_selected(), Some(true));
+        assert_eq!(unnamed(), Vec::<String>::new(), "unnamed controls on the Capture page");
         find("Settings", AccessibleRole::Tab).invoke_accessible_default_action();
         assert_eq!(ui.get_page(), 2);
         assert_eq!(find("Settings", AccessibleRole::Tab).accessible_item_selected(), Some(true));
-
-        let buttons = ui.root_element().query_descendants().match_accessible_role(AccessibleRole::Button).find_all();
-        assert!(!buttons.is_empty());
-        assert!(buttons.iter().all(|b| b.accessible_label().is_some_and(|l| !l.is_empty())), "a button without a label");
+        assert!(!ui.root_element().query_descendants().match_accessible_role(AccessibleRole::Button).find_all().is_empty());
+        assert_eq!(unnamed(), Vec::<String>::new(), "unnamed controls on the Settings page");
 
         // The editor: its tabs, a disabled Export until a clip has loaded, and named sliders.
         ui.set_page(3);
@@ -2585,6 +2594,8 @@ mod tests {
         assert_eq!(ui.get_brightness(), 150);
         find("Export", AccessibleRole::Tab).invoke_accessible_default_action();
         assert_eq!(find("Export", AccessibleRole::Button).accessible_enabled(), Some(false));
+        assert_eq!(find("Format", AccessibleRole::Combobox).accessible_value().as_deref(), Some("MP4"));
+        assert_eq!(unnamed(), Vec::<String>::new(), "unnamed controls on the editor's Export tab");
         assert!(ElementHandle::find_by_accessible_label(&ui, "Playhead").any(|e| e.accessible_role() == Some(AccessibleRole::Slider)));
     }
 }

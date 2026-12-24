@@ -105,3 +105,8 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   `controls_are_exposed_to_accessibility_tools` checks them headlessly (i-slint-backend-testing dev-dependency; build.rs
   emits Slint debug info in debug builds). Controls scrolled out of view stay invisible to UI Automation (AccessKit drops
   hidden nodes), so a checker must bring a control on screen first. Not yet exposed: the crop drag and waveform selection.
+- 2026-12-24 (Claude): live UI Automation check passed on the real window (test copy, fake runtime, driven only through
+  accessibility actions): tabs select pages, the clip row's Edit opens the editor, the Export tab's buttons are reachable.
+  It found the built-in ComboBox/LineEdit widgets unnamed; all 43 now carry the label beside them (plus "Select <clip>"
+  checkboxes and the Clips/Games lists). The accessibility test fails on any unnamed button, checkbox, dropdown, slider,
+  tab or text field on the Capture, Settings and Export views (verified by removing a name: it failed).
