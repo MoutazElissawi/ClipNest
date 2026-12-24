@@ -1232,6 +1232,7 @@ fn choose_theme_file(current: &str) -> Option<String> {
     dialog.nMaxFile = buffer.len() as u32;
     dialog.lpstrTitle = title.as_ptr();
     dialog.lpstrInitialDir = folder.as_ref().map_or(std::ptr::null(), |f| f.as_ptr());
+    dialog.hwndOwner = owner();
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
         return None;
@@ -1373,8 +1374,14 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
 }
 
 
+/// ClipNest's window when called from its UI thread, so dialogs open over it and block only it; none otherwise.
+/// A dialog without an owner could open behind the window and freeze it unseen (found in the live test).
+fn owner() -> windows_sys::Win32::Foundation::HWND {
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() }
+}
+
 fn message_box(title: &str, text: &str, icon: u32) {
-    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), icon) };
+    unsafe { MessageBoxW(owner(), wide(text).as_ptr(), wide(title).as_ptr(), icon) };
 }
 
 static SETUP_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1621,6 +1628,7 @@ fn save_file_dialog(suggested: &std::path::Path, extension: &str) -> Option<std:
     dialog.nMaxFile = buffer.len() as u32;
     dialog.lpstrTitle = title.as_ptr();
     dialog.lpstrDefExt = default_ext.as_ptr();
+    dialog.hwndOwner = owner();
     dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR; // replacing is asked separately, as the Python editor does
     if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
         return None;
@@ -1637,6 +1645,7 @@ fn choose_folder_dialog(title: &str) -> Option<std::path::PathBuf> {
     let mut info: BROWSEINFOW = unsafe { std::mem::zeroed() };
     info.lpszTitle = title.as_ptr();
     info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    info.hwndOwner = owner();
     let list = unsafe { SHBrowseForFolderW(&info) };
     if list.is_null() {
         return None;
@@ -1683,7 +1692,7 @@ fn apply_ffmpeg_folder(ui: &AppWindow, app: &App, folder: Option<&std::path::Pat
 
 fn ask_yes_no(title: &str, text: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO};
-    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+    unsafe { MessageBoxW(owner(), wide(text).as_ptr(), wide(title).as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
 /// Stream copy first, then every encoder the export knows.
