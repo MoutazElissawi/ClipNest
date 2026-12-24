@@ -96,3 +96,6 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   that crop, Right/Left frame steps, first-frame stop, HDR choice shown and SDR default, Keep HDR + upscaling reaching the
   export; also saves editor renders. It also proved the preview pipeline shows real decoded (tone-mapped) frames.
   open_editor's loaded half is now editor_opened (callable without an event loop); offscreen()/draw() shared with --snapshot.
+- 2026-12-24 (Claude): the user retested the live-test fixes and they work. Landed as one commit per fix (dialog owners,
+  toast slide/fade, Go to start/end, editor tabs + window growth) plus tests/live_engine.rs, so each is a clean before/after
+  point for the planned checker. The 5 s recording that came out 3.3 s is still open. main is now pushed to GitHub's `rust` branch.
