@@ -583,6 +583,8 @@ export component AppWindow inherits Window {
     in-out property <bool> remix;
     in-out property <bool> upscale;
     in property <bool> clip-hdr;
+    // The editor's side panel: 0 Audio, 1 Filters, 2 Export.
+    in-out property <int> editor-tab;
     in-out property <int> hdr-index;
 
     callback start-engine();
@@ -1076,7 +1078,13 @@ export component AppWindow inherits Window {
                             alignment: start;
                             padding-right: 16px;
                             spacing: 12px;
-                            Card {
+                            HorizontalLayout {
+                                spacing: 6px;
+                                NavItem { text: "Audio"; active: root.editor-tab == 0; clicked => { root.editor-tab = 0; } }
+                                NavItem { text: "Filters"; active: root.editor-tab == 1; clicked => { root.editor-tab = 1; } }
+                                NavItem { text: "Export"; active: root.editor-tab == 2; clicked => { root.editor-tab = 2; } }
+                            }
+                            if root.editor-tab == 0: Card {
                                 VerticalLayout {
                                     padding: 16px;
                                     spacing: 8px;
@@ -1093,7 +1101,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            Card {
+                            if root.editor-tab == 1: Card {
                                 VerticalLayout {
                                     padding: 16px;
                                     spacing: 8px;
@@ -1106,7 +1114,7 @@ export component AppWindow inherits Window {
                                     HorizontalLayout { alignment: start; ActionButton { text: "Reset filters"; min-width: 120px; height: 30px; clicked => { root.reset-filters(); } } }
                                 }
                             }
-                            Card {
+                            if root.editor-tab == 2: Card {
                                 VerticalLayout {
                                     padding: 16px;
                                     spacing: 8px;

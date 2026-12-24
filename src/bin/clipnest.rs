@@ -2047,12 +2047,37 @@ fn stop_playback(ui: &AppWindow) {
     ui.set_playing(false);
 }
 
+/// Grows the window to give the editor room (1480 x 940 at most), never past the screen's work area, and keeps it on screen.
+fn fit_editor(ui: &AppWindow) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+    let mut area = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0) } == 0 {
+        return;
+    }
+    let window = ui.window();
+    let scale = window.scale_factor();
+    let now = window.size().to_logical(scale);
+    let width = now.width.max(1480f32.min((area.right - area.left) as f32 / scale - 40.0));
+    let height = now.height.max(940f32.min((area.bottom - area.top) as f32 / scale - 40.0));
+    if (width, height) == (now.width, now.height) {
+        return;
+    }
+    window.set_size(slint::LogicalSize::new(width, height));
+    let (w, h) = ((width * scale) as i32, (height * scale) as i32);
+    let at = window.position();
+    let x = at.x.min(area.right - w).max(area.left);
+    let y = at.y.min(area.bottom - h).max(area.top);
+    window.set_position(slint::PhysicalPosition::new(x, y));
+}
+
 /// Opens a clip: probes it off the UI thread, then starts its preview at the first frame.
 fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
     EDITOR.with(|e| e.borrow_mut().take());
     PREVIEW_TIMER.with(|t| t.stop());
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     ui.set_page(3);
+    fit_editor(ui);
     ui.set_editor_name(name.clone().into());
     ui.set_editor_loaded(false);
     ui.set_editor_status("Opening the clip...".into());
@@ -2507,6 +2532,7 @@ fn ui_check() -> Result<(), slint::PlatformError> {
     if draw(&window, 1120, 720).save_with_format(&normal, image::ImageFormat::Jpeg).is_ok() {
         println!("Editor drawn at {}", normal.display());
     }
+    ui.set_editor_tab(2); // the Export tab, where the HDR choice and upscaling live
     // Tall enough that the whole right column shows, HDR choice included.
     let tall = data.join("editor-tall.jpg");
     if draw(&window, 1120, 1500).save_with_format(&tall, image::ImageFormat::Jpeg).is_ok() {
