@@ -612,14 +612,22 @@ fn show_toast(toast: &Toast, title: &str, detail: &str, tone: &str, seconds: u64
     let x = if corner.contains("left") { area.left + margin } else { area.right - size.width as i32 - margin };
     let y = if corner.contains("Top") { area.top + margin } else { area.bottom - size.height as i32 - margin };
     toast.window().set_position(slint::PhysicalPosition::new(x, y));
+    toast.set_slide(if corner.contains("left") { -1.0 } else { 1.0 });
     let _ = toast.show();
+    toast.set_reveal(1.0); // slides and fades in (app.slint animates reveal)
     let seconds = seconds.clamp(2, 10);
     let seconds = if tone == "error" { seconds.max(6) } else { seconds };
     let weak = toast.as_weak();
     timer.start(TimerMode::SingleShot, Duration::from_secs(seconds), move || {
-        if let Some(toast) = weak.upgrade() {
-            let _ = toast.hide();
-        }
+        let Some(toast) = weak.upgrade() else { return };
+        toast.set_reveal(0.0);
+        // Hidden once the fade has finished, unless a newer notification showed meanwhile.
+        let weak = toast.as_weak();
+        Timer::single_shot(Duration::from_millis(260), move || {
+            if let Some(toast) = weak.upgrade().filter(|t| t.get_reveal() == 0.0) {
+                let _ = toast.hide();
+            }
+        });
     });
 }
 

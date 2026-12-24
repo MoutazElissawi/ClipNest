@@ -383,6 +383,9 @@ export component Toast inherits Window {
     in property <string> heading;
     in property <string> detail;
     in property <string> tone;
+    // 0 hidden, 1 shown; Rust moves it and the change animates. slide is 1 from the right, -1 from the left.
+    in-out property <float> reveal: 0;
+    in property <float> slide: 1;
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -390,6 +393,10 @@ export component Toast inherits Window {
     width: 380px;
     height: 76px;
     Rectangle {
+        x: (1 - root.reveal) * 32px * root.slide;
+        width: root.width;
+        opacity: root.reveal;
+        animate x, opacity { duration: 240ms; easing: ease-out-quart; }
         background: Palette.toast;
         border-radius: 38px;
         border-width: 1px;
