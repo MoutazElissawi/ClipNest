@@ -1,7 +1,6 @@
 // ClipNest's window and notification. Classic dark by default; a theme file recolours every role below and
 // may switch the Capture page to the Dial layout, as in the Python app.
 import { ComboBox, LineEdit, CheckBox, ListView, ScrollView, Palette as StdPalette } from "std-widgets.slint";
-import "../assets/Sora.ttf"; // the Dial theme's font, built in because Slint cannot load fonts at run time
 
 export struct ClipRow {
     name: string,
@@ -441,34 +440,40 @@ export component Toast inherits Window {
     // 0 hidden, 1 shown; Rust moves it and the change animates. slide is 1 from the right, -1 from the left.
     in-out property <float> reveal: 0;
     in property <float> slide: 1;
+    in property <bool> icon-only;
+    title: "ClipNest notification";
     no-frame: true;
     always-on-top: true;
     background: transparent;
     default-font-family: Palette.font;
-    width: 380px;
-    height: 76px;
+    // Rust sets the size: 380 x 76, or 48 x 48 for the icon-only style.
+    preferred-width: 380px;
+    preferred-height: 76px;
     Rectangle {
         x: (1 - root.reveal) * 32px * root.slide;
         width: root.width;
         opacity: root.reveal;
         animate x, opacity { duration: 240ms; easing: ease-out-quart; }
         background: Palette.toast;
-        border-radius: 38px;
+        border-radius: root.height / 2;
         border-width: 1px;
         border-color: root.tone == "error" ? Palette.recording-edge : Palette.toast-edge;
         HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 22px;
+            padding-left: root.icon-only ? 8px : 16px;
+            padding-right: root.icon-only ? 8px : 22px;
             spacing: 14px;
             alignment: start;
             Rectangle {
-                width: 40px;
-                height: 40px;
+                // The icon-only style shows no text, so the icon carries it for screen readers.
+                accessible-role: image;
+                accessible-label: root.heading;
+                width: root.icon-only ? 32px : 40px;
+                height: self.width;
                 y: (parent.height - self.height) / 2;
-                border-radius: 20px;
+                border-radius: self.width / 2;
                 background: root.tone == "error" ? Palette.error-fill : Palette.accent;
                 Text {
-                    text: root.tone == "error" ? "✕" : root.tone == "saved" ? "↓" : "✓";
+                    text: root.tone == "error" ? "✕" : root.tone == "saved" ? "↓" : root.tone == "progress" ? "…" : "✓";
                     color: root.tone == "error" ? Palette.bright : Palette.on-accent;
                     font-size: 20px;
                     font-weight: 700;
@@ -476,7 +481,7 @@ export component Toast inherits Window {
                     vertical-alignment: center;
                 }
             }
-            VerticalLayout {
+            if !root.icon-only: VerticalLayout {
                 alignment: center;
                 spacing: 2px;
                 Text { text: root.heading; color: Palette.bright; font-size: 15px; font-weight: 600; }
@@ -583,6 +588,14 @@ export component AppWindow inherits Window {
     in-out property <bool> notifications-enabled;
     in-out property <int> corner-index;
     in-out property <string> notification-seconds;
+    in-out property <int> notification-style-index;
+    in property <[string]> notification-screens;
+    in-out property <int> notification-screen-index;
+    in-out property <bool> export-sound: true;
+    // "Register game folder": the last active app's file name while its folder name is being typed.
+    in property <string> register-app;
+    in-out property <string> register-name;
+    in property <bool> checking-encoders;
     in property <string> pending-delete;
     // Clips ticked for tags and Combine.
     in property <int> selected-count;
@@ -650,6 +663,14 @@ export component AppWindow inherits Window {
     callback mic-gain-changed(int);
     callback capture-switched(int);
     callback refresh-devices();
+    callback reconnect-capture();
+    callback open-data-folder();
+    callback preview-notification();
+    callback start-register-game();
+    callback register-game();
+    callback cancel-register-game();
+    callback check-encoders();
+    callback encoder-diagnostics();
     callback choose-ffmpeg-folder();
     callback clear-ffmpeg-folder();
     callback recording-size-changed(int);
@@ -937,7 +958,15 @@ export component AppWindow inherits Window {
                         Text { text: "Clips & games"; color: Palette.bright; font-size: 24px; font-weight: 700; }
                         Text { text: root.clips-note; color: Palette.muted; }
                     }
+                    ActionButton { text: "Register game folder"; width: 190px; clicked => { root.start-register-game(); } }
                     ActionButton { text: "Refresh"; width: 120px; clicked => { root.refresh-clips(); } }
+                }
+                if root.register-app != "": HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Folder name for " + root.register-app + ":"; color: Palette.bright; vertical-alignment: center; }
+                    LineEdit { accessible-label: "Folder name for the game"; placeholder-text: "Clips of this app are saved here"; text <=> root.register-name; accepted => { root.register-game(); } }
+                    ActionButton { text: "Register"; primary: true; min-width: 100px; height: 32px; enabled: root.register-name != ""; clicked => { root.register-game(); } }
+                    ActionButton { text: "Cancel"; min-width: 80px; height: 32px; clicked => { root.cancel-register-game(); } }
                 }
                 HorizontalLayout {
                     spacing: 12px;
@@ -1210,6 +1239,11 @@ export component AppWindow inherits Window {
                                         ActionButton { text: "Preview export"; min-width: 0; height: 32px; enabled: root.editor-loaded && !root.exporting; clicked => { root.preview-export(); } }
                                         ActionButton { text: "Default folder..."; min-width: 0; height: 32px; clicked => { root.choose-export-folder(); } }
                                     }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        ActionButton { text: root.checking-encoders ? "Checking..." : "Check encoders"; min-width: 0; height: 32px; enabled: !root.checking-encoders && !root.exporting; clicked => { root.check-encoders(); } }
+                                        ActionButton { text: "Diagnostics"; label: "Encoder diagnostics"; min-width: 0; height: 32px; clicked => { root.encoder-diagnostics(); } }
+                                    }
                                 }
                             }
                         }
@@ -1249,7 +1283,9 @@ export component AppWindow inherits Window {
                                 if root.capture-index == 0: CheckBox { text: "Treat unknown fullscreen programs as games"; checked <=> root.guess-fullscreen-games; }
                                 HorizontalLayout {
                                     alignment: start;
+                                    spacing: 10px;
                                     ActionButton { text: "Refresh capture devices"; min-width: 170px; enabled: root.connected; clicked => { root.refresh-devices(); } }
+                                    ActionButton { text: "Reconnect capture now"; min-width: 170px; enabled: root.connected; clicked => { root.reconnect-capture(); } }
                                 }
                                 HorizontalLayout { spacing: 12px; Text { text: "Microphone"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Microphone"; model: root.mic-names; current-index <=> root.mic-index; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Desktop audio"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Desktop audio"; model: root.output-names; current-index <=> root.output-index; } }
@@ -1319,7 +1355,11 @@ export component AppWindow inherits Window {
                                 CheckBox { text: "Keep ClipNest running in the tray when its window is closed"; checked <=> root.close-to-tray; }
                                 CheckBox { text: "Show notifications"; checked <=> root.notifications-enabled; }
                                 HorizontalLayout { spacing: 12px; Text { text: "Notification corner"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Notification corner"; model: ["Top right", "Top left", "Bottom right", "Bottom left"]; current-index <=> root.corner-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Notification style"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Notification style"; model: ["Icon and text", "Icon only"]; current-index <=> root.notification-style-index; } }
+                                HorizontalLayout { spacing: 12px; Text { text: "Notification display"; color: Palette.muted; width: 180px; vertical-alignment: center; } ComboBox { accessible-label: "Notification display"; model: root.notification-screens; current-index <=> root.notification-screen-index; } }
                                 HorizontalLayout { spacing: 12px; Text { text: "Notification seconds"; color: Palette.muted; width: 180px; vertical-alignment: center; } LineEdit { accessible-label: "Notification seconds"; text <=> root.notification-seconds; } }
+                                HorizontalLayout { alignment: start; ActionButton { text: "Preview notification"; min-width: 170px; clicked => { root.preview-notification(); } } }
+                                CheckBox { text: "Beep when an export finishes"; checked <=> root.export-sound; }
                                 HorizontalLayout { alignment: start; ActionButton { text: "Apply"; primary: true; width: 140px; clicked => { root.apply-settings(); } } }
                             }
                         }
@@ -1358,6 +1398,7 @@ export component AppWindow inherits Window {
                                     alignment: start;
                                     spacing: 10px;
                                     ActionButton { text: "Choose FFmpeg folder"; min-width: 155px; enabled: !root.exporting && !root.combining && !root.playing; clicked => { root.choose-ffmpeg-folder(); } }
+                                    ActionButton { text: "Open app data and logs"; min-width: 170px; clicked => { root.open-data-folder(); } }
                                     if root.ffmpeg-folder != "": ActionButton { text: "Use automatic"; min-width: 125px; enabled: !root.exporting && !root.combining && !root.playing; clicked => { root.clear-ffmpeg-folder(); } }
                                 }
                             }

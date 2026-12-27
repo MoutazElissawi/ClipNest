@@ -11,14 +11,15 @@ use clipnest::config::{self, Settings};
 use clipnest::engine::{Command, Engine, Event, Paths, AUTO_START_RETRIES, DESKTOP, MIC};
 use clipnest::hotkeys::Hotkeys;
 use clipnest::system_events::SystemEvents;
-use clipnest::{autostart, editor, library, media, runtime, theme};
+use clipnest::{autostart, editor, library, media, runtime, theme, toast};
 use serde_json::Value;
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::TrayIconBuilder;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, SM_CXSCREEN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING};
 
 slint::include_modules!();
 
@@ -241,6 +242,11 @@ fn fill_settings(ui: &AppWindow, settings: &Settings) {
     let corner = text(settings, "notification_corner");
     ui.set_corner_index(CORNERS.iter().position(|c| *c == corner).unwrap_or(0) as i32);
     ui.set_notification_seconds(text(settings, "notification_seconds").into());
+    ui.set_notification_style_index(i32::from(text(settings, "notification_style") == "icon"));
+    let (screens, index) = notification_screens(settings);
+    ui.set_notification_screens(names(&screens));
+    ui.set_notification_screen_index(index);
+    ui.set_export_sound(config::flag(settings, "export_sound"));
     let mode = text(settings, "mic_mode");
     ui.set_mic_mode(MIC_MODES.iter().position(|m| *m == mode).unwrap_or(0) as i32);
     let target = text(settings, "capture_target");
@@ -253,6 +259,18 @@ fn fill_settings(ui: &AppWindow, settings: &Settings) {
     ui.set_fact_encoder(text(settings, "encoder").into());
     ui.set_mic_gain(config::int(settings, "mic_volume").unwrap_or(100) as i32);
     show_capture_switch(ui, &text(settings, "capture_target"));
+}
+
+/// Where notifications can appear; a chosen screen that is unplugged stays in the list.
+fn notification_screens(settings: &Settings) -> (Vec<(String, Value)>, i32) {
+    let mut list = vec![("Display with the active app".to_string(), Value::from(""))];
+    list.extend(toast::screens().into_iter().map(|s| (s.name.clone(), Value::from(s.name))));
+    let saved = text(settings, "notification_screen");
+    let index = list.iter().position(|(_, v)| *v == saved).unwrap_or_else(|| {
+        list.push((format!("{saved} (not connected)"), saved.into()));
+        list.len() - 1
+    });
+    (list, index as i32)
 }
 
 /// 15000 -> "15,000", as the Python Dial shows the bitrate.
@@ -345,6 +363,11 @@ fn edited_settings(ui: &AppWindow, current: &Settings, devices: &Devices) -> Set
     settings.insert("notifications_enabled".into(), ui.get_notifications_enabled().into());
     settings.insert("notification_corner".into(), CORNERS.get(ui.get_corner_index().max(0) as usize).copied().unwrap_or("Top right").into());
     settings.insert("notification_seconds".into(), number(ui.get_notification_seconds()));
+    settings.insert("notification_style".into(), if ui.get_notification_style_index() == 1 { "icon" } else { "pill" }.into());
+    if let Some((_, screen)) = notification_screens(current).0.into_iter().nth(ui.get_notification_screen_index().max(0) as usize) {
+        settings.insert("notification_screen".into(), screen);
+    }
+    settings.insert("export_sound".into(), ui.get_export_sound().into());
     settings
 }
 
@@ -372,6 +395,14 @@ impl App {
         let settings = self.settings.lock().unwrap();
         let volume = config::int(&settings, "mic_volume").unwrap_or(100);
         self.send(Command::Mic { mode: text(&settings, "mic_mode"), volume, pressed });
+    }
+
+    /// The sound for a finished export. It has its own setting, so it works with notifications off.
+    fn export_beep(&self) {
+        use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+        if config::flag(&self.settings.lock().unwrap(), "export_sound") {
+            unsafe { MessageBeep(windows_sys::Win32::UI::WindowsAndMessaging::MB_OK) };
+        }
     }
 }
 
@@ -596,39 +627,68 @@ fn load_thumbnails(paths: Vec<std::path::PathBuf>, generation: usize) {
 
 const CORNERS: [&str; 4] = ["Top right", "Top left", "Bottom right", "Bottom left"];
 
-/// Shows a toast in the chosen corner of the work area (above the taskbar), like the Python app:
-/// 20 px from the edges, 2-10 s, and at least 6 s for errors.
-fn show_toast(toast: &Toast, title: &str, detail: &str, tone: &str, seconds: u64, corner: &str, timer: &Timer) {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
-    toast.set_heading(title.into());
-    toast.set_detail(detail.into());
-    toast.set_tone(tone.into());
-    let mut area = RECT { left: 0, top: 0, right: unsafe { GetSystemMetrics(SM_CXSCREEN) }, bottom: 0 };
-    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as *mut _, 0) };
-    let scale = toast.window().scale_factor();
-    let margin = (20.0 * scale) as i32;
-    let size = toast.window().size();
-    let x = if corner.contains("left") { area.left + margin } else { area.right - size.width as i32 - margin };
-    let y = if corner.contains("Top") { area.top + margin } else { area.bottom - size.height as i32 - margin };
-    toast.window().set_position(slint::PhysicalPosition::new(x, y));
+thread_local! {
+    static TOASTS: std::cell::RefCell<toast::Queue> = std::cell::RefCell::default();
+    static TOAST_TIMER: Timer = Timer::default();
+    /// Set while the notification window is created, for the window hook in select_backend.
+    static MAKING_TOAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The notification never takes focus (a fullscreen game would minimise), has no taskbar button and is left out of
+/// recordings. Windows needs all three before the window first shows.
+fn select_backend() -> Result<(), slint::PlatformError> {
+    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+    slint::BackendSelector::new().with_winit_window_attributes_hook(|attributes| {
+        if MAKING_TOAST.get() { attributes.with_active(false).with_content_protected(true).with_skip_taskbar(true) } else { attributes }
+    }).select()
+}
+
+fn new_toast() -> Result<Toast, slint::PlatformError> {
+    MAKING_TOAST.set(true);
+    let toast = Toast::new();
+    MAKING_TOAST.set(false);
+    toast
+}
+
+/// Shows a notification in the chosen corner of the chosen screen, then the next one waiting.
+fn show_toast(toast: &Toast, app: &Arc<App>, settings: &Settings, item: toast::Item) {
+    let corner = text(settings, "notification_corner");
+    let icon_only = text(settings, "notification_style") == "icon";
+    toast.set_heading(item.title.into());
+    toast.set_detail(item.detail.into());
+    toast.set_tone(item.tone.as_str().into());
+    toast.set_icon_only(icon_only);
+    let screens = toast::screens();
+    let active = clipnest::fullscreen::foreground_window().map(|w| w.device);
+    if let Some(screen) = toast::pick(&screens, &text(settings, "notification_screen"), active.as_deref()) {
+        let (width, height) = if icon_only { (48.0, 48.0) } else { (380.0, 76.0) };
+        let size = ((width * screen.scale) as i32, (height * screen.scale) as i32);
+        let (x, y) = toast::place(screen.area, size, &corner, screen.scale);
+        // Moved first: arriving on a screen with another scale resizes the window.
+        toast.window().set_position(slint::PhysicalPosition::new(x, y));
+        toast.window().set_size(slint::PhysicalSize::new(size.0 as u32, size.1 as u32));
+    }
     toast.set_slide(if corner.contains("left") { -1.0 } else { 1.0 });
+    let _ = toast.window().with_winit_window(|window| window.set_cursor_hittest(false)); // clicks reach the game
     let _ = toast.show();
     toast.set_reveal(1.0); // slides and fades in (app.slint animates reveal)
-    let seconds = seconds.clamp(2, 10);
-    let seconds = if tone == "error" { seconds.max(6) } else { seconds };
-    let weak = toast.as_weak();
-    timer.start(TimerMode::SingleShot, Duration::from_secs(seconds), move || {
+    let (weak, app) = (toast.as_weak(), app.clone());
+    let time = toast::duration(config::int(settings, "notification_seconds").unwrap_or(3), &item.tone);
+    TOAST_TIMER.with(|timer| timer.start(TimerMode::SingleShot, time, move || {
         let Some(toast) = weak.upgrade() else { return };
         toast.set_reveal(0.0);
-        // Hidden once the fade has finished, unless a newer notification showed meanwhile.
-        let weak = toast.as_weak();
-        Timer::single_shot(Duration::from_millis(260), move || {
+        // Hidden once the fade has drawn its last, empty frame, unless a newer notification showed meanwhile.
+        let (weak, app) = (weak.clone(), app.clone());
+        Timer::single_shot(Duration::from_millis(300), move || {
             if let Some(toast) = weak.upgrade().filter(|t| t.get_reveal() == 0.0) {
                 let _ = toast.hide();
+                if let Some(next) = TOASTS.with(|t| t.borrow_mut().finished()) {
+                    let settings = app.settings.lock().unwrap().clone();
+                    show_toast(&toast, &app, &settings, next);
+                }
             }
         });
-    });
+    }));
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -638,6 +698,9 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     if args.iter().any(|a| a == "--ui-check") {
         return ui_check();
+    }
+    if args.iter().any(|a| a == "--toast-check") {
+        return toast_check();
     }
     let data = config::data_dir();
     let _ = std::fs::create_dir_all(&data);
@@ -675,14 +738,14 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }).expect("engine thread");
 
-    let ui = match AppWindow::new() {
+    let ui = match select_backend().and_then(|()| AppWindow::new()) {
         Ok(ui) => ui,
         Err(error) => {
             message_box("Startup error", &format!("ClipNest could not open its window: {error}"), MB_ICONERROR);
             return Err(error);
         }
     };
-    let toast = Toast::new()?;
+    let toast = new_toast()?;
     CLASSIC.with(|c| *c.borrow_mut() = PALETTE_FIELDS.iter().map(|&f| (f, palette_color(&ui.global::<Palette>(), f))).collect());
     fill_settings(&ui, &settings);
     ui.set_ffmpeg_folder(media::chosen_folder(&data).into());
@@ -870,6 +933,20 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         let a = app.clone();
         ui.on_refresh_devices(move || a.send(Command::RefreshDevices));
+        let a = app.clone();
+        ui.on_reconnect_capture(move || a.send(Command::RecoverCapture("Manual capture reconnect".into())));
+        ui.on_open_data_folder(|| {
+            let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
+        });
+        wire_register_game(&ui, &app);
+        // Shows the choices on the page, applied or not, even while notifications are off.
+        let (weak, toast_weak) = (ui.as_weak(), toast.as_weak());
+        let a = app.clone();
+        ui.on_preview_notification(move || {
+            let (Some(ui), Some(toast)) = (weak.upgrade(), toast_weak.upgrade()) else { return };
+            let settings = edited_settings(&ui, &a.settings.lock().unwrap(), &a.devices.lock().unwrap());
+            show_toast(&toast, &a, &settings, toast::Item { title: "Clip saved".into(), detail: "Your highlight is ready to edit".into(), tone: "saved".into() });
+        });
         let weak = ui.as_weak();
         let a = app.clone();
         ui.on_choose_ffmpeg_folder(move || {
@@ -903,7 +980,6 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // Engine events to the window, on the UI thread.
-    let toast_timer = Rc::new(Timer::default());
     {
         let weak = ui.as_weak();
         let toast_weak = toast.as_weak();
@@ -923,7 +999,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }).expect("events thread");
     }
-    TOAST_TIMER.with(|t| *t.borrow_mut() = Some(toast_timer));
 
     // The tray menu matches the Python app's: Show, Save replay, Start/stop recording, Exit.
     let menu = Menu::new();
@@ -994,7 +1069,48 @@ fn main() -> Result<(), slint::PlatformError> {
 }
 
 thread_local! {
-    static TOAST_TIMER: std::cell::RefCell<Option<Rc<Timer>>> = const { std::cell::RefCell::new(None) };
+    /// The last active app other than ClipNest, as the engine reports it.
+    static LAST_APP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The app whose folder name is being typed; the active app may change meanwhile.
+    static REGISTERING: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// "Register game folder", as in Python: names the folder for clips of the last active app.
+fn wire_register_game(ui: &AppWindow, app: &Arc<App>) {
+    let weak = ui.as_weak();
+    ui.on_start_register_game(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let exe = LAST_APP.with(|a| a.borrow().clone());
+        let Some(name) = std::path::Path::new(&exe).file_name() else {
+            ui.set_message("Start the engine, focus the game, then return here.".into());
+            ui.set_message_error(true);
+            return;
+        };
+        ui.set_register_name("".into());
+        ui.set_register_app(name.to_string_lossy().into_owned().into());
+        REGISTERING.with(|r| *r.borrow_mut() = exe.clone());
+    });
+    let weak = ui.as_weak();
+    ui.on_cancel_register_game(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_register_app("".into());
+        }
+    });
+    let (weak, a) = (ui.as_weak(), app.clone());
+    ui.on_register_game(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let name = ui.get_register_name().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let exe = REGISTERING.with(|r| r.borrow().clone());
+        // Kept in the window's settings too, or the next Apply would send the list without this game.
+        if let Some(games) = a.settings.lock().unwrap().entry("games").or_insert_with(|| serde_json::json!({})).as_object_mut() {
+            games.insert(exe.to_lowercase(), name.clone().into());
+        }
+        a.send(Command::MapGame(exe, name));
+        ui.set_register_app("".into());
+    });
 }
 
 fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
@@ -1007,6 +1123,9 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             ui.set_saving(state["saving"].as_bool().unwrap_or(false));
             if let Some(timecode) = state["timecode"].as_str() {
                 ui.set_timecode(timecode.into());
+            }
+            if let Some(exe) = state["app"]["exe"].as_str() {
+                LAST_APP.with(|a| *a.borrow_mut() = exe.to_string());
             }
             let game = state["game"].as_str().or(state["app"]["category"].as_str()).unwrap_or("Desktop");
             ui.set_game(game.into());
@@ -1042,15 +1161,12 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             ui.set_message_error(true);
         }
         Event::Notification { title, detail, tone } => {
-            let settings = app.settings.lock().unwrap();
+            let settings = app.settings.lock().unwrap().clone();
             if settings.get("notifications_enabled").and_then(Value::as_bool).unwrap_or(true) {
-                let seconds = config::int(&settings, "notification_seconds").unwrap_or(3).max(1) as u64;
-                let corner = text(&settings, "notification_corner");
-                TOAST_TIMER.with(|t| {
-                    if let Some(timer) = t.borrow().as_ref() {
-                        show_toast(toast, &title, &detail, &tone, seconds, &corner, timer);
-                    }
-                });
+                let item = toast::Item { title, detail, tone };
+                if let Some(item) = TOASTS.with(|t| t.borrow_mut().push(item, std::time::Instant::now())) {
+                    show_toast(toast, app, &settings, item);
+                }
             }
         }
         Event::Meters(levels) => {
@@ -1101,8 +1217,6 @@ const PALETTE_FIELDS: [&str; 24] = ["ground", "sidebar", "panel", "raised", "tex
     "on-accent", "recording", "recording-edge", "error-fill", "hover", "track", "button-hover", "disabled", "row-hover", "thumb",
     "toast", "toast-edge", "card", "border"];
 
-/// Fonts built into the app (app.slint imports them), by the file name a theme gives and their family.
-const BUILT_IN_FONTS: [(&str, &str); 1] = [("Sora.ttf", "Sora")];
 
 thread_local! {
     static CLASSIC: std::cell::RefCell<Vec<(&'static str, slint::Color)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1163,11 +1277,8 @@ fn set_palette_color(p: &Palette, field: &str, c: slint::Color) {
 
 /// Recolours the window and the notification (each has its own copy of the palette) and switches the layout.
 /// None is the built-in Classic look.
-fn apply_theme(ui: &AppWindow, toast: &Toast, theme: Option<&theme::Theme>) {
+fn apply_theme(ui: &AppWindow, toast: &Toast, theme: Option<&theme::Theme>, font: &str) {
     let colors = theme.map(themed_colors).unwrap_or_else(|| CLASSIC.with(|c| c.borrow().clone()));
-    let font = theme.and_then(|t| t.font.as_deref())
-        .and_then(|f| BUILT_IN_FONTS.iter().find(|(file, _)| file.eq_ignore_ascii_case(f)))
-        .map_or("", |(_, family)| family);
     for palette in [ui.global::<Palette>(), toast.global::<Palette>()] {
         for (field, color) in &colors {
             set_palette_color(&palette, field, *color);
@@ -1181,28 +1292,38 @@ fn apply_theme(ui: &AppWindow, toast: &Toast, theme: Option<&theme::Theme>) {
     ui.set_dial(dial);
 }
 
+/// Reads a theme and loads its font, if it names one; returns the theme and the font's family name.
+fn load_theme(file: &str) -> Result<(theme::Theme, String), String> {
+    use slint::fontique_012::{fontique, shared_collection};
+    let path = std::path::Path::new(file);
+    let theme = theme::load(path)?;
+    let Some(name) = &theme.font else { return Ok((theme, String::new())) };
+    let data = std::fs::read(path.with_file_name(name)).map_err(|e| format!("Could not read {name}: {e}"))?;
+    // Loading the same file again finds the family it already has.
+    let mut fonts = shared_collection();
+    let family = fonts.register_fonts(fontique::Blob::new(Arc::new(data)), None).first()
+        .and_then(|(id, _)| fonts.family_name(*id).map(String::from))
+        .ok_or_else(|| format!("{name} is not a font ClipNest can read."))?;
+    Ok((theme, family))
+}
+
 /// The line under "Color theme file", and the theme to show. A theme that fails to load keeps the built-in look.
 fn show_theme(ui: &AppWindow, toast: &Toast, file: &str) -> Result<(), String> {
     if file.is_empty() {
-        apply_theme(ui, toast, None);
+        apply_theme(ui, toast, None, "");
         ui.set_theme_line("Built-in ClipNest colors".into());
         ui.set_theme_error(false);
         return Ok(());
     }
-    match theme::load(std::path::Path::new(file)) {
-        Ok(theme) => {
-            apply_theme(ui, toast, Some(&theme));
-            let font_note = match &theme.font {
-                Some(font) if !BUILT_IN_FONTS.iter().any(|(f, _)| f.eq_ignore_ascii_case(font)) =>
-                    format!(". ClipNest cannot load {font} yet, so it uses the system font"),
-                _ => String::new(),
-            };
-            ui.set_theme_line(format!("{} ({file}){font_note}", theme.name).into());
+    match load_theme(file) {
+        Ok((theme, font)) => {
+            apply_theme(ui, toast, Some(&theme), &font);
+            ui.set_theme_line(format!("{} ({file})", theme.name).into());
             ui.set_theme_error(false);
             Ok(())
         }
         Err(error) => {
-            apply_theme(ui, toast, None);
+            apply_theme(ui, toast, None, "");
             ui.set_theme_line(format!("{file}: {error}").into());
             ui.set_theme_error(true);
             Err(error)
@@ -1213,7 +1334,7 @@ fn show_theme(ui: &AppWindow, toast: &Toast, file: &str) -> Result<(), String> {
 /// Shows a theme and saves the choice; a theme that does not load keeps the current look and setting.
 fn select_theme(ui: &AppWindow, toast: &Toast, app: &Arc<App>, file: &str) {
     if !file.is_empty() {
-        if let Err(error) = theme::load(std::path::Path::new(file)) {
+        if let Err(error) = load_theme(file) {
             ui.set_message(format!("Theme not loaded: {error}").into());
             ui.set_message_error(true);
             message_box("Theme could not be loaded", &error, MB_ICONWARNING);
@@ -1290,6 +1411,94 @@ fn draw(window: &slint::platform::software_renderer::MinimalSoftwareWindow, widt
     image::RgbImage::from_raw(width, height, pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect()).expect("buffer size")
 }
 
+/// `clipnest --toast-check`: shows two notifications for about a second each on the real desktop and checks what no
+/// headless test can: focus stays where it was, clicks pass through, and screen capture does not see them.
+fn toast_check() -> Result<(), slint::PlatformError> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    fn window(toast: &Toast) -> HWND {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        toast.window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as HWND,
+            _ => std::ptr::null_mut(),
+        }).unwrap_or(std::ptr::null_mut())
+    }
+    /// Pixels across the middle of the notification, as screen capture sees them.
+    fn pixels(hwnd: HWND) -> (windows_sys::Win32::Foundation::RECT, Vec<u32>) {
+        unsafe {
+            let mut r = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let screen = GetDC(std::ptr::null_mut());
+            let row = (1..12).map(|i| GetPixel(screen, r.left + (r.right - r.left) * i / 12, (r.top + r.bottom) / 2)).collect();
+            ReleaseDC(std::ptr::null_mut(), screen);
+            (r, row)
+        }
+    }
+    select_backend()?;
+    let toast = new_toast()?;
+    let mut settings = config::defaults();
+    settings.insert("notification_corner".into(), "Bottom left".into());
+    let app = Arc::new(App { settings: Mutex::new(settings.clone()), devices: Mutex::default(), commands: channel().0,
+                             hotkeys: Mutex::new(Hotkeys::new(Arc::new(|_| {}), Arc::new(|_| {}))), events: channel().0 });
+    let (weak, before) = (toast.as_weak(), std::cell::Cell::new((0usize, Vec::new())));
+    let (step, failed) = (std::cell::Cell::new(0), Rc::new(std::cell::Cell::new(0)));
+    let failures = failed.clone();
+    let check = move |what: &str, ok: bool, detail: String| {
+        println!("{} {what} ({detail})", if ok { "PASS" } else { "FAIL" });
+        failures.set(failures.get() + i32::from(!ok));
+    };
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(900), move || {
+        let toast = weak.unwrap();
+        let hwnd = window(&toast);
+        let (style, at) = if step.get() < 4 { ("pill", step.get()) } else { ("icon", step.get() - 4) };
+        let protect = |on| { let _ = toast.window().with_winit_window(|w| w.set_content_protected(on)); };
+        match at {
+            0 => {
+                settings.insert("notification_style".into(), style.into());
+                before.set((unsafe { GetForegroundWindow() } as usize, Vec::new()));
+                show_toast(&toast, &app, &settings, toast::Item { title: "Clip saved".into(), detail: "Notification check".into(), tone: "saved".into() });
+            }
+            1 => unsafe {
+                let (rect, hidden) = pixels(hwnd);
+                let (foreground, _) = before.take();
+                let now = GetForegroundWindow();
+                check(&format!("{style}: focus stays on the active app"), now != hwnd && now as usize == foreground, format!("{foreground:#x} -> {now:?}"));
+                let style_bits = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                check(&format!("{style}: clicks pass through"), style_bits & (WS_EX_TRANSPARENT | WS_EX_LAYERED) == WS_EX_TRANSPARENT | WS_EX_LAYERED, format!("{style_bits:#x}"));
+                let mut affinity = 0;
+                GetWindowDisplayAffinity(hwnd, &mut affinity);
+                check(&format!("{style}: kept out of recordings"), affinity == 0x11, format!("affinity {affinity:#x}"));
+                println!("{style} at {},{} {}x{}", rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+                before.set((foreground, hidden));
+                protect(false);
+            },
+            2 => {
+                // With protection off, capture sees the notification: it really is drawn, and really was left out.
+                let (_, shown) = pixels(hwnd);
+                let (foreground, hidden) = before.take();
+                let changed = shown.iter().zip(&hidden).filter(|(a, b)| a != b).count();
+                check(&format!("{style}: visible on screen, absent from capture"), changed * 2 > shown.len(), format!("{changed} of {} samples differ", shown.len()));
+                before.set((foreground, hidden));
+                protect(true);
+                let _ = toast.hide();
+                toast.set_reveal(0.0);
+            }
+            _ if style == "icon" => { let _ = slint::quit_event_loop(); }
+            _ => {}
+        }
+        step.set(step.get() + 1);
+    });
+    slint::run_event_loop_until_quit()?;
+    if failed.get() > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     use slint::platform::software_renderer::MinimalSoftwareWindow;
     let folder = std::path::PathBuf::from(args.first().ok_or_else(|| slint::PlatformError::Other("--snapshot needs a folder".into()))?);
@@ -1323,6 +1532,7 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
             selected: *favorite || name.starts_with("Crab"), tags: if *favorite { "clutch, ace".into() } else { "".into() } }).collect();
     ui.set_clips(ModelRc::new(VecModel::from(rows)));
     ui.set_clips_note("3 of 214 clips".into());
+    ui.set_register_app("cs2.exe".into());
     ui.set_selected_count(2);
     ui.set_tags_edit("clutch, ace".into());
     ui.set_editor_name("Fortnite 2026-12-08 21-14-03.mp4".into());
@@ -1350,7 +1560,7 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     ui.set_clip_hdr(true);
     ui.set_remix(true);
     ui.set_recent_names(ModelRc::new(VecModel::from(vec![SharedString::from("Recent clips...")])));
-    ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    show_encoders(&ui);
     ui.set_export_encoder_index(6);
     ui.set_export_bitrate("20000".into());
     ui.set_export_estimate("About 83.1 MB for 34.8 s".into());
@@ -1358,6 +1568,7 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     toast.set_heading("Clip saved".into());
     toast.set_detail("Fortnite 2026-12-08 21-14-03.mp4".into());
     toast.set_tone("saved".into());
+    toast.set_reveal(1.0);
 
     let save = |window: &MinimalSoftwareWindow, width: u32, height: u32, name: &str| {
         let path = folder.join(name);
@@ -1376,7 +1587,16 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
             ui.set_page(page);
             save(&window, 1120, 720, &format!("{look}-{name}.jpg"));
         }
+        // Tall enough for everything that normally scrolls.
+        ui.set_editor_tab(2);
+        save(&window, 1120, 1100, &format!("{look}-editor-export.jpg"));
+        ui.set_editor_tab(0);
+        ui.set_page(2);
+        save(&window, 1120, 1900, &format!("{look}-settings-all.jpg"));
+        toast.set_icon_only(false);
         save(&toast_window, 380, 76, &format!("{look}-toast.jpg"));
+        toast.set_icon_only(true);
+        save(&toast_window, 48, 48, &format!("{look}-toast-icon.jpg"));
     }
     Ok(())
 }
@@ -1503,6 +1723,7 @@ fn combine_selected(ui: &AppWindow, app: &Arc<App>) {
     ui.set_combining(true);
     notify(&format!("Combining {} clips", paths.len()), "Oldest first, saved next to the first clip", "");
     let events = app.events.clone();
+    let app = app.clone();
     let weak = ui.as_weak();
     std::thread::Builder::new().name("ClipNest combine".into()).spawn(move || {
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -1521,6 +1742,7 @@ fn combine_selected(ui: &AppWindow, app: &Arc<App>) {
         match result {
             Ok(path) => {
                 eprintln!("Combined {} clips into {}", paths.len(), path.display());
+                app.export_beep();
                 send("Clips combined", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "saved");
                 let _ = events.send(Event::Message(format!("Combined clip saved: {}", path.display())));
                 let _ = events.send(Event::Saved(path.display().to_string()));
@@ -1703,13 +1925,94 @@ fn ask_yes_no(title: &str, text: &str) -> bool {
     unsafe { MessageBoxW(owner(), wide(text).as_ptr(), wide(title).as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
-/// Stream copy first, then every encoder the export knows.
+/// What each encoder that failed "Check encoders" reported; empty until a check has run.
+static ENCODER_ERRORS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Stream copy first, then every encoder the export knows and no check has found broken.
 fn export_encoders() -> Vec<&'static str> {
-    std::iter::once(media::COPY).chain(media::ENCODERS.iter().map(|(label, _)| *label)).collect()
+    let broken = ENCODER_ERRORS.lock().unwrap();
+    std::iter::once(media::COPY).chain(media::ENCODERS.iter().map(|(label, _)| *label)
+        .filter(|label| !broken.iter().any(|(name, _)| name == label))).collect()
+}
+
+fn show_encoders(ui: &AppWindow) {
+    ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
+}
+
+/// Selects an export encoder, or the CPU one when it cannot be used here; false then.
+fn select_encoder(ui: &AppWindow, wanted: &str) -> bool {
+    let encoders = export_encoders();
+    let found = encoders.iter().position(|e| *e == wanted);
+    ui.set_export_encoder_index(found.or_else(|| encoders.iter().position(|e| *e == "CPU H.264")).unwrap_or(0) as i32);
+    found.is_some()
+}
+
+/// Lists only the encoders that passed, keeping the selected one if it did. Returns the line for the user.
+fn encoders_checked(ui: &AppWindow, available: &[String], errors: Vec<(String, String)>) -> String {
+    let selected = export_encoders().get(ui.get_export_encoder_index().max(0) as usize).copied().unwrap_or(media::COPY);
+    let failed: Vec<String> = errors.iter().map(|(name, _)| name.clone()).collect();
+    *ENCODER_ERRORS.lock().unwrap() = errors;
+    show_encoders(ui);
+    let kept = select_encoder(ui, selected);
+    let mut line = format!("Available: {}.", if available.is_empty() { "none".into() } else { available.join(", ") });
+    if !failed.is_empty() {
+        line += &format!(" Unavailable: {}. See Diagnostics for details.", failed.join(", "));
+    }
+    if !kept {
+        line += &format!(" {selected} was selected, so the export now uses CPU H.264.");
+    }
+    line
+}
+
+/// "Check encoders": really encodes two frames with each, as listing an encoder does not prove the GPU has it.
+fn check_encoders(ui: &AppWindow) {
+    let (ffmpeg, _) = match media::tools_path(&media::chosen_folder(&config::data_dir())) {
+        Ok(tools) => tools,
+        Err(error) => {
+            ui.set_message(error.into());
+            ui.set_message_error(true);
+            return;
+        }
+    };
+    ui.set_checking_encoders(true);
+    ui.set_message("Testing encoders with two frames each...".into());
+    ui.set_message_error(false);
+    let weak = ui.as_weak();
+    std::thread::Builder::new().name("ClipNest encoder check".into()).spawn(move || {
+        let result = media::available_encoders(&ffmpeg, None);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_checking_encoders(false);
+            let line = result.map(|(available, errors)| {
+                // In the export list's order.
+                let errors = media::ENCODERS.iter().filter_map(|(label, _)| errors.get(*label).map(|e| (label.to_string(), e.clone()))).collect();
+                let line = encoders_checked(&ui, &available, errors);
+                ui.invoke_export_changed();
+                line
+            });
+            ui.set_message_error(line.is_err());
+            ui.set_message(line.unwrap_or_else(|error| error).into());
+        });
+    }).expect("encoder check thread");
+}
+
+fn encoder_diagnostics() {
+    let ffmpeg = media::tools_path(&media::chosen_folder(&config::data_dir())).map_or_else(|error| error, |(ffmpeg, _)| ffmpeg.display().to_string());
+    let errors: Vec<String> = ENCODER_ERRORS.lock().unwrap().iter().map(|(name, error)| format!("{name}:\n{}", error.trim())).collect();
+    let errors = if errors.is_empty() { "No encoder errors recorded. Run Check encoders again.".into() } else { errors.join("\n\n") };
+    message_box("Encoder diagnostics", &format!("This is the editor's FFmpeg check, separate from the working recorder. Ctrl+C copies this text.\n\n\
+        FFmpeg: {ffmpeg}\n\n{errors}"), MB_ICONINFORMATION);
 }
 
 fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
-    ui.set_export_encoders(ModelRc::new(VecModel::from(export_encoders().into_iter().map(SharedString::from).collect::<Vec<_>>())));
+    show_encoders(ui);
+    let weak = ui.as_weak();
+    ui.on_check_encoders(move || {
+        if let Some(ui) = weak.upgrade() {
+            check_encoders(&ui);
+        }
+    });
+    ui.on_encoder_diagnostics(encoder_diagnostics);
     let labels = |list: Vec<&str>| ModelRc::new(VecModel::from(list.into_iter().map(SharedString::from).collect::<Vec<_>>()));
     ui.set_resolution_names(labels(editor::RESOLUTIONS.iter().map(|(l, _)| *l).collect()));
     ui.set_fps_names(labels(editor::FRAME_RATES.iter().map(|(l, _)| *l).collect()));
@@ -1722,7 +2025,10 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
         let Some(ui) = weak.upgrade() else { return };
         let Some((name, choice)) = preset_list().into_iter().nth((index - 1).max(0) as usize).filter(|_| index > 0) else { return };
         let position = |found: Option<usize>| found.unwrap_or(0) as i32;
-        ui.set_export_encoder_index(position(export_encoders().iter().position(|e| *e == choice.encoder)));
+        if !select_encoder(&ui, &choice.encoder) {
+            ui.set_message(format!("{} is not available here, so CPU H.264 is selected.", choice.encoder).into());
+            ui.set_message_error(true);
+        }
         ui.set_export_bitrate(choice.bitrate.to_string().into());
         ui.set_resolution_index(position(editor::RESOLUTIONS.iter().position(|(_, r)| *r == choice.resolution)));
         ui.set_fps_index(position(editor::FRAME_RATES.iter().position(|(_, f)| *f == choice.fps)));
@@ -2101,10 +2407,7 @@ fn open_editor(ui: &AppWindow, app: &Arc<App>, path: std::path::PathBuf) {
     show_recent(ui);
     {
         let settings = app.settings.lock().unwrap();
-        let encoder = text(&settings, "encoder");
-        let encoders = export_encoders();
-        let index = encoders.iter().position(|e| *e == encoder).or_else(|| encoders.iter().position(|e| *e == "CPU H.264")).unwrap_or(0);
-        ui.set_export_encoder_index(index as i32);
+        select_encoder(ui, &text(&settings, "encoder"));
         ui.set_export_bitrate(text(&settings, "bitrate").into());
     }
     let Ok((ffmpeg, ffprobe)) = media::tools_path(&media::chosen_folder(&config::data_dir())) else {
@@ -2338,6 +2641,7 @@ fn run_export(ui: &AppWindow, app: &Arc<App>, edit: media::Edit, info: media::In
     ui.set_message(if preview { "Preparing the preview of the selected range...".to_string() } else { format!("Exporting to {}", target.display()) }.into());
     ui.set_message_error(false);
     let events = app.events.clone();
+    let app = app.clone();
     let weak = ui.as_weak();
     std::thread::Builder::new().name("ClipNest export".into()).spawn(move || {
         let mut last = u32::MAX;
@@ -2361,6 +2665,7 @@ fn run_export(ui: &AppWindow, app: &Arc<App>, edit: media::Edit, info: media::In
                 if let Err(error) = library::register_export(&data, &out) {
                     eprintln!("Export saved, but its gallery entry could not be stored: {error}");
                 }
+                app.export_beep();
                 notify("Export complete", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), "saved");
                 let _ = events.send(Event::Message(format!("Export saved: {}", out.display())));
             }
@@ -2395,6 +2700,9 @@ fn check_recording_settings(ui: &AppWindow) {
     settings.insert("audio_tracks".into(), serde_json::json!(["mix", "app:Music::music.exe", "app:Saved::saved.exe", "mic", "off", "off"]));
     settings.insert("app_audio".into(), "Old Music::MUSIC.exe".into());
     settings.insert("storage_limit_gb".into(), 2.5.into());
+    settings.insert("notification_style".into(), "icon".into());
+    settings.insert("notification_screen".into(), "Unplugged".into());
+    settings.insert("export_sound".into(), false.into());
     let devices = Devices {
         audio_apps: vec![
             ("Music".into(), "Current Music::Music.exe".into()),
@@ -2406,7 +2714,8 @@ fn check_recording_settings(ui: &AppWindow) {
     fill_devices(ui, &devices, &settings);
     assert_eq!(ui.get_recording_app_labels().row_count(), 2);
     let edited = edited_settings(ui, &settings, &devices);
-    for key in ["encoder", "hdr", "width", "height", "nvenc_preset", "capture_method", "window_method", "game_audio_track", "audio_layout"] {
+    for key in ["encoder", "hdr", "width", "height", "nvenc_preset", "capture_method", "window_method", "game_audio_track", "audio_layout",
+                "notification_style", "notification_screen", "export_sound"] {
         assert_eq!(edited[key], settings[key], "Recording setting {key}");
     }
     assert_eq!(edited["app_audio"], "Current Music::Music.exe");
@@ -2549,6 +2858,67 @@ mod tests {
     use super::*;
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 
+    fn test_app() -> (Arc<App>, std::sync::mpsc::Receiver<Command>) {
+        let (commands, sent) = channel();
+        (Arc::new(App { settings: Mutex::new(config::defaults()), devices: Mutex::default(), commands,
+                        hotkeys: Mutex::new(Hotkeys::new(Arc::new(|_| {}), Arc::new(|_| {}))), events: channel().0 }), sent)
+    }
+
+    #[test]
+    fn a_registered_game_survives_the_next_apply() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let (app, sent) = test_app();
+        fill_settings(&ui, &app.settings.lock().unwrap());
+        wire_register_game(&ui, &app);
+        LAST_APP.with(|a| a.borrow_mut().clear());
+        ui.invoke_start_register_game();
+        assert_eq!((ui.get_register_app().as_str(), ui.get_message_error()), ("", true), "no app has been active yet");
+
+        LAST_APP.with(|a| *a.borrow_mut() = r"C:\Games\CS2.exe".into());
+        ui.invoke_start_register_game();
+        assert_eq!(ui.get_register_app(), "CS2.exe");
+        LAST_APP.with(|a| *a.borrow_mut() = r"C:\Other.exe".into()); // switching apps while typing changes nothing
+        ui.set_register_name("  Counter-Strike ".into());
+        ui.invoke_register_game();
+        assert!(matches!(sent.try_recv(), Ok(Command::MapGame(exe, name)) if exe == r"C:\Games\CS2.exe" && name == "Counter-Strike"));
+        assert_eq!(ui.get_register_app(), "");
+        let applied = edited_settings(&ui, &app.settings.lock().unwrap(), &Devices::default());
+        assert_eq!(applied["games"][r"c:\games\cs2.exe"], "Counter-Strike");
+    }
+
+    #[test]
+    fn an_encoder_that_fails_its_check_leaves_the_list() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        assert!(select_encoder(&ui, "NVIDIA AV1"));
+        let line = encoders_checked(&ui, &["CPU H.264".into()], vec![("NVIDIA AV1".into(), "No capable devices found".into())]);
+        let names: Vec<String> = ui.get_export_encoders().iter().map(String::from).collect();
+        let selected = names[ui.get_export_encoder_index() as usize].clone();
+        ENCODER_ERRORS.lock().unwrap().clear();
+        assert!(!names.contains(&"NVIDIA AV1".to_string()) && names.contains(&media::COPY.to_string()), "{names:?}");
+        assert_eq!(selected, "CPU H.264");
+        assert_eq!(line, "Available: CPU H.264. Unavailable: NVIDIA AV1. See Diagnostics for details. NVIDIA AV1 was selected, so the export now uses CPU H.264.");
+    }
+
+    #[test]
+    fn a_theme_brings_its_own_font() {
+        i_slint_backend_testing::init_no_event_loop();
+        let _ui = AppWindow::new().unwrap();
+        let folder = std::env::temp_dir().join(format!("clipnest-theme-font-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/Sora.ttf"), folder.join("Mine.ttf")).unwrap();
+        std::fs::write(folder.join("Broken.ttf"), [0, 1, 0, 0, 9, 9, 9, 9]).unwrap();
+        let theme = |font: &str| {
+            let file = folder.join(format!("{font}.json"));
+            std::fs::write(&file, serde_json::json!({"schema_version": 2, "name": "T", "colors": {"accent": "#ff0000"}, "font": font}).to_string()).unwrap();
+            load_theme(&file.display().to_string()).map(|(_, family)| family)
+        };
+        let results = [theme("Mine.ttf"), theme("Mine.ttf"), theme("Broken.ttf")];
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(results, [Ok("Sora".to_string()), Ok("Sora".to_string()), Err("Broken.ttf is not a font ClipNest can read.".to_string())]);
+    }
+
     /// Screen readers and UI Automation tools (Inspect, pywinauto) see the window only through these roles and labels.
     #[test]
     fn controls_are_exposed_to_accessibility_tools() {
@@ -2584,6 +2954,10 @@ mod tests {
         assert_eq!(find("Settings", AccessibleRole::Tab).accessible_item_selected(), Some(true));
         assert!(!ui.root_element().query_descendants().match_accessible_role(AccessibleRole::Button).find_all().is_empty());
         assert_eq!(unnamed(), Vec::<String>::new(), "unnamed controls on the Settings page");
+        ui.set_page(1);
+        ui.set_register_app("cs2.exe".into());
+        find("Register game folder", AccessibleRole::Button);
+        assert_eq!(unnamed(), Vec::<String>::new(), "unnamed controls on the Clips page");
 
         // The editor: its tabs, a disabled Export until a clip has loaded, and named sliders.
         ui.set_page(3);

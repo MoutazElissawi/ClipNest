@@ -123,3 +123,14 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   recording, so the GPU encodes twice only while both run. `host::tests::recording_and_replay_have_their_own_video_encoders`
   checks it against a fake libobs (`Api::fake`), and tests/live_engine.rs asserts 5 +/- 0.3 s. Live run (user approved, NVIDIA
   AV1 1080p90, continuous replay): 5.055 s, 453 of 465 drawn frames.
+- 2026-12-26 (Claude): the Python features still missing. Notifications: `src/toast.rs` holds the order, 3 s duplicate rule,
+  timing, placement and screen choice (monitor names as Python's settings store them; else the active app's screen, else the
+  primary); the window takes no focus, lets clicks through and is left out of capture (slint's `unstable-winit-030` window
+  hook), so slint is held at ~1.19. Settings: style, display, preview, export beep. "Register game folder" (Clips page, last
+  active app, as Python; also kept in the window's settings, or the next Apply would drop it), "Reconnect capture now", "Open
+  app data and logs", editor "Check encoders" / "Diagnostics" (failed encoders leave the export list), "Instant replay
+  saving..." at once on save, theme fonts from the theme's folder. `clipnest --toast-check` shows two notifications for about
+  a second each and checks focus, click-through, visibility and capture exclusion: passed on a 125% monitor. Not run live yet:
+  the saving notification (now in tests/live_engine.rs), registering a game and reconnecting with a real recorder. Python's
+  "Display with the active app" compares monitor names with GDI names, so it always picks the primary screen; Rust does not.
+  Still missing: the frosted glass look (left for the redesign).

@@ -7,7 +7,8 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [x] Wire the notification settings (show, corner, seconds) and position toasts by corner.
 - [x] Appearance settings and the Dial theme.
 - [ ] Frosted glass window look and its tint slider (Python's ui_theme "glass"); not ported yet.
-- [ ] Theme fonts other than the built-in Sora: Slint has no public runtime font loading in 1.19, so they fall back to the system font with a note.
+- [x] Theme fonts: loaded from the theme's folder at run time (slint's `unstable-fontique-012` feature).
+- [x] Missing Python features: notification order, screen, icon-only style, no focus / click-through / kept out of recordings; export beep; Register game folder; Reconnect capture now; editor encoder checks; theme fonts.
 - [x] Tag editing and Combine in the Clips page.
 - [x] First-run setup and error dialogs. (Real download not yet run: `cargo test --lib runtime::tests::real_download -- --ignored` when the user is not playing.)
 - [x] Editor UI (phase 5), first version: open from a clip's Edit button, scrub preview (player.rs), set start/end,

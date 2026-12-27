@@ -1166,6 +1166,7 @@ impl Engine {
                     self.notify("Replay is not running", "Nothing was saved. Press Start engine to start replay.", "error");
                     return Ok(());
                 }
+                self.notify("Instant replay saving\u{2026}", "Save requested. Waiting for confirmation.", "progress");
                 let mut context = self.context(true);
                 let request = self.new_request();
                 context.insert("request".into(), request.clone().into());

@@ -104,6 +104,11 @@ fn replay_save_record_and_shutdown_with_the_users_settings() {
     std::thread::sleep(Duration::from_secs(8));
     println!("Saving the replay...");
     commands.send(Command::SaveReplay).unwrap();
+    wait_for(&events, 10, "the saving notification", |e| match e {
+        Event::Notification { tone, .. } if tone == "progress" => Some(()),
+        Event::Error(text) => panic!("Save failed: {text}"),
+        _ => None,
+    });
     let replay = wait_for(&events, 90, "the replay to be saved", |e| match e {
         Event::Saved(path) => Some(PathBuf::from(path)),
         Event::Error(text) => panic!("Save failed: {text}"),

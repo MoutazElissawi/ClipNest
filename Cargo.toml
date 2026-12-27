@@ -13,6 +13,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-sys = { version = "0.59", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Media",
@@ -20,6 +21,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
@@ -33,7 +35,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
-slint = "1.19.1"
+# The unstable features may change in a minor release, so slint stays on 1.19: the window hook (notifications without
+# focus, kept out of recordings) and font loading at run time (theme fonts).
+slint = { version = "~1.19.1", features = ["unstable-winit-030", "unstable-fontique-012"] }
 tray-icon = "0.28.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 

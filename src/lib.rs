@@ -22,5 +22,6 @@ pub mod runtime;
 pub mod system_events;
 pub mod tasks;
 pub mod theme;
+pub mod toast;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
