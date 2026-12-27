@@ -27,7 +27,18 @@ pub struct Choice {
 pub fn quick_presets() -> Vec<(&'static str, Choice)> {
     let cpu = |bitrate, resolution, fps| Choice { encoder: "CPU H.264".into(), bitrate, resolution: Some(resolution), fps };
     vec![("Quick: 1080p60", cpu(16000, (1920, 1080), 60)), ("Quick: Smaller 720p30", cpu(5000, (1280, 720), 30)),
-         ("Quick: Vertical fit 1080p60", cpu(12000, (1080, 1920), 60))]
+         ("Quick: Vertical fit 1080p60", cpu(12000, (1080, 1920), 60)),
+         // The bitrate is the highest used; size_limit lowers it to fit the selection.
+         ("Quick: Discord 20 MB", cpu(8000, (1280, 720), 30)), ("Quick: Discord 100 MB", cpu(16000, (1920, 1080), 60))]
+}
+
+/// MB a file exported with this preset stays under; 0 for no limit.
+pub fn size_limit(preset: &str) -> i64 {
+    match preset {
+        "Quick: Discord 20 MB" => 20,
+        "Quick: Discord 100 MB" => 100,
+        _ => 0,
+    }
 }
 
 /// editor.valid_choice: a known encoder, 1000-200000 kbps, a listed size, 0/24/30/60 fps.

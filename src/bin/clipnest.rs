@@ -11,7 +11,7 @@ use clipnest::config::{self, Settings};
 use clipnest::engine::{Command, Engine, Event, Paths, AUTO_START_RETRIES, DESKTOP, MIC};
 use clipnest::hotkeys::Hotkeys;
 use clipnest::system_events::SystemEvents;
-use clipnest::{autostart, editor, library, media, runtime, theme, toast};
+use clipnest::{autostart, editor, icons, library, media, runtime, theme, toast};
 use serde_json::Value;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -457,7 +457,39 @@ fn refresh_clips(ui: slint::Weak<AppWindow>, settings: &Settings) {
                 }
             }
             apply_filter(&ui);
+            find_game_icons(&ui);
         });
+    });
+}
+
+thread_local! {
+    /// The games in the menu after "All games", in its order.
+    static GAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The icons ClipNest has kept, or the game's first letter.
+fn show_game_icons(ui: &AppWindow) {
+    let data = config::data_dir();
+    let marks = GAMES.with(|games| std::iter::once(GameMark { icon: Default::default(), letter: "*".into() }).chain(games.borrow().iter().map(|game| {
+        if game.eq_ignore_ascii_case("desktop") {
+            return GameMark { icon: Default::default(), letter: "-".into() };
+        }
+        let picture = icons::picture(&data, game);
+        let icon = if picture.is_file() { slint::Image::load_from_path(&picture).unwrap_or_default() } else { Default::default() };
+        GameMark { icon, letter: game.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string().into() }
+    })).collect::<Vec<_>>());
+    ui.set_game_marks(ModelRc::new(VecModel::from(marks)));
+}
+
+/// Keeps icons that are missing, away from the window: a game that moved is searched for on disk.
+fn find_game_icons(ui: &AppWindow) {
+    static SEARCHED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+    let games = GAMES.with(|games| games.borrow().clone());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let mut searched = SEARCHED.lock().unwrap(); // held throughout, so two scans never write the same picture
+        icons::keep(&config::data_dir(), &games, icons::install_folders, &mut searched);
+        let _ = weak.upgrade_in_event_loop(|ui| show_game_icons(&ui));
     });
 }
 
@@ -484,6 +516,10 @@ fn apply_filter(ui: &AppWindow) {
         let mut labels = vec![SharedString::from(format!("All games ({})", clips.len()))];
         labels.extend(games.iter().map(|(g, n)| SharedString::from(format!("{} ({n})", if g == "." { "Other" } else { g }))));
         ui.set_games(ModelRc::new(VecModel::from(labels)));
+        let games: Vec<String> = games.into_iter().map(|(game, _)| game).collect();
+        if GAMES.with(|shown| shown.replace(games.clone()) != games) {
+            show_game_icons(ui);
+        }
         ui.set_game_index(if chosen.is_some() { index as i32 } else { 0 });
         let (query, favourites) = (ui.get_query().to_string(), ui.get_favourites_only());
         let shown: Vec<&library::Clip> = clips.iter()
@@ -1071,6 +1107,8 @@ fn main() -> Result<(), slint::PlatformError> {
 thread_local! {
     /// The last active app other than ClipNest, as the engine reports it.
     static LAST_APP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The folder that app's clips go to.
+    static LAST_CATEGORY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// The app whose folder name is being typed; the active app may change meanwhile.
     static REGISTERING: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
@@ -1126,6 +1164,7 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             }
             if let Some(exe) = state["app"]["exe"].as_str() {
                 LAST_APP.with(|a| *a.borrow_mut() = exe.to_string());
+                LAST_CATEGORY.with(|c| *c.borrow_mut() = state["app"]["category"].as_str().unwrap_or_default().to_string());
             }
             let game = state["game"].as_str().or(state["app"]["category"].as_str()).unwrap_or("Desktop");
             ui.set_game(game.into());
@@ -1173,7 +1212,15 @@ fn apply_event(ui: &AppWindow, toast: &Toast, app: &Arc<App>, event: Event) {
             ui.set_mic_level(levels.get(MIC).and_then(Value::as_f64).unwrap_or(0.0) as f32);
             ui.set_desktop_level(levels.get(DESKTOP).and_then(Value::as_f64).unwrap_or(0.0) as f32);
         }
-        Event::Saved(_) => refresh_clips(ui.as_weak(), &app.settings.lock().unwrap()),
+        Event::Saved(path) => {
+            let folder = std::path::Path::new(&path).parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+            // Only while that game is still the active app: its program supplies the icon.
+            let exe = LAST_APP.with(|a| Some(a.borrow().clone())).filter(|_| LAST_CATEGORY.with(|c| *c.borrow() == folder));
+            if let Some(Err(error)) = exe.map(|exe| icons::remember_captured(&config::data_dir(), &folder, &exe)) {
+                eprintln!("Game icon not remembered: {error}");
+            }
+            refresh_clips(ui.as_weak(), &app.settings.lock().unwrap());
+        }
         Event::Applied(settings) => {
             let previous = std::mem::replace(&mut *app.settings.lock().unwrap(), settings.clone());
             fill_settings(ui, &settings);
@@ -1525,6 +1572,8 @@ fn snapshot(args: &[String]) -> Result<(), slint::PlatformError> {
     ui.set_storage_line("214 clips · 61.2 GB · 956 GB free".into());
     ui.set_games(ModelRc::new(VecModel::from(["All games (214)", "Fortnite (120)", "Crab Champions (64)", "VALORANT (30)"]
         .map(SharedString::from).to_vec())));
+    GAMES.with(|games| *games.borrow_mut() = ["Fortnite", "Crab Champions", "VALORANT"].map(String::from).to_vec());
+    show_game_icons(&ui);
     let rows: Vec<ClipRow> = [("Fortnite 2026-12-08 21-14-03.mp4", "Fortnite", true), ("Crab Champions 2026-12-06 19-02-41.mp4", "Crab Champions", false),
                               ("VALORANT 2026-12-01 22-40-17.mp4", "VALORANT", false)]
         .iter().map(|(name, folder, favorite)| ClipRow { name: (*name).into(), folder: (*folder).into(), date: "08 Dec 2026 21:14".into(),
@@ -1795,6 +1844,11 @@ fn preset_list() -> Vec<(String, editor::Choice)> {
         .chain(editor::saved_presets(&editor::read_prefs(&config::data_dir()))).collect()
 }
 
+/// The selected preset's name, empty for "Custom / last used".
+fn preset_name(ui: &AppWindow) -> String {
+    (ui.get_preset_index() as usize).checked_sub(1).and_then(|i| preset_list().into_iter().nth(i)).map(|(name, _)| name).unwrap_or_default()
+}
+
 fn show_presets(ui: &AppWindow) {
     let names: Vec<SharedString> = std::iter::once("Custom / last used".to_string()).chain(preset_list().into_iter().map(|(n, _)| n))
         .map(SharedString::from).collect();
@@ -2034,6 +2088,13 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
         ui.set_fps_index(position(editor::FRAME_RATES.iter().position(|(_, f)| *f == choice.fps)));
         if !name.starts_with("Quick: ") {
             ui.set_preset_name(name.into());
+        }
+        if editor::size_limit(&preset_name(&ui)) > 0 {
+            // What Discord plays in the chat: H.264 in MP4, in SDR. Only the first audio track would be heard.
+            ui.set_export_format_index(0);
+            ui.set_hdr_index(0);
+            ui.set_remix(true);
+            ui.invoke_remix_changed();
         }
         show_export(&ui, &a);
     });
@@ -2280,6 +2341,7 @@ fn wire_editor(ui: &AppWindow, app: &Arc<App>) {
     let a = app.clone();
     ui.on_export_changed(move || {
         if let Some(ui) = weak.upgrade() {
+            leave_size_limit(&ui, &a);
             show_export(&ui, &a);
         }
     });
@@ -2543,6 +2605,11 @@ fn current_edit(ui: &AppWindow, app: &Arc<App>) -> Option<(media::Edit, media::I
         // Copy keeps the original video, so upscaling only applies to an encode, as in the Python editor.
         edit.upscale = ui.get_upscale() && encoder != media::COPY;
         edit.sdr = ui.get_hdr_index() == 0;
+        let preset = preset_name(ui);
+        edit.limit_mb = editor::size_limit(&preset);
+        if let Some((_, choice)) = editor::quick_presets().into_iter().find(|(name, _)| edit.limit_mb > 0 && *name == preset) {
+            edit.bitrate = media::fitted_bitrate(edit.limit_mb, end - start, edit.audio_tracks(), choice.bitrate);
+        }
         (edit, e.info.clone(), e.path.clone())
     }))
 }
@@ -2582,10 +2649,25 @@ fn show_crop(ui: &AppWindow) {
 }
 
 /// The trim line and the size estimate, after any change.
+/// Changing a size-limited preset's encoder, bitrate, size or rate by hand ends the limit, as in Python.
+fn leave_size_limit(ui: &AppWindow, app: &Arc<App>) {
+    let Some((edit, _, _)) = current_edit(ui, app).filter(|(edit, _, _)| edit.limit_mb > 0) else { return };
+    let name = preset_name(ui);
+    let kept = editor::quick_presets().into_iter().any(|(n, c)| n == name && c.encoder == edit.encoder && c.resolution == edit.resolution && c.fps == edit.fps);
+    if !kept || ui.get_export_bitrate() != edit.bitrate.to_string() {
+        ui.set_preset_index(0);
+    }
+}
+
 fn show_export(ui: &AppWindow, app: &Arc<App>) {
     let (start, end) = (ui.get_trim_start() as f64, ui.get_trim_end() as f64);
     ui.set_trim_text(format!("Start {} · End {} · {:.2} s", editor::timecode(start), editor::timecode(end), (end - start).max(0.0)).into());
-    let estimate = current_edit(ui, app).map(|(edit, info, _)| media::estimated_size(&edit, Some(&info)));
+    let estimate = current_edit(ui, app).map(|(edit, info, _)| {
+        if edit.limit_mb > 0 {
+            ui.set_export_bitrate(edit.bitrate.to_string().into()); // follows the trim
+        }
+        media::estimated_size(&edit, Some(&info))
+    });
     ui.set_export_estimate(match estimate {
         Some(bytes) if bytes > 0.0 => format!("About {} for {:.1} s", size_text(bytes as u64), (end - start).max(0.0)),
         _ => String::new(),
@@ -2836,6 +2918,31 @@ fn ui_check() -> Result<(), slint::PlatformError> {
     let kept = current_edit(&ui, &app).map(|(edit, _, _)| (edit.sdr, edit.upscale));
     check("HDR clips export an SDR copy by default", sdr == Some(true), format!("{sdr:?}"));
     check("Keep HDR and upscaling reach the export", kept == Some((false, true)), format!("{kept:?}"));
+
+    // A Discord preset fits the trimmed part, follows the trim, and ends when the user picks a bitrate.
+    let discord = editor::quick_presets().iter().position(|(name, _)| *name == "Quick: Discord 20 MB").unwrap() as i32 + 1;
+    ui.set_export_format_index(1);
+    ui.set_preset_index(discord);
+    ui.invoke_apply_preset(discord);
+    let chosen = current_edit(&ui, &app).map(|(edit, _, _)| edit).unwrap();
+    check("the Discord preset picks what Discord plays", (chosen.encoder.as_str(), chosen.limit_mb, chosen.remix, chosen.sdr, ui.get_export_format_index())
+          == ("CPU H.264", 20, true, true, 0), format!("{chosen:?}"));
+    EDITOR.with(|e| e.borrow_mut().as_mut().unwrap().info.duration = 200.0);
+    ui.set_trim_start(0.0);
+    ui.set_trim_end(90.0);
+    show_export(&ui, &app);
+    let tracks = chosen.audio_tracks() as i64;
+    let long = ui.get_export_bitrate().to_string();
+    ui.set_trim_end(45.0);
+    show_export(&ui, &app);
+    check("its bitrate follows the trim", (long.clone(), ui.get_export_bitrate().to_string())
+          == ((1653 - 192 * tracks).to_string(), (3306 - 192 * tracks).to_string()), format!("{long} -> {}", ui.get_export_bitrate()));
+    ui.invoke_export_changed();
+    check("the preset stays while nothing was changed by hand", ui.get_preset_index() == discord, String::new());
+    ui.set_export_bitrate("30000".into());
+    ui.invoke_export_changed();
+    let own = current_edit(&ui, &app).map(|(edit, _, _)| (edit.bitrate, edit.limit_mb));
+    check("the user's own bitrate ends the limit", ui.get_preset_index() == 0 && own == Some((30000, 0)), format!("{own:?}"));
 
     let normal = data.join("editor-720.jpg");
     if draw(&window, 1120, 720).save_with_format(&normal, image::ImageFormat::Jpeg).is_ok() {

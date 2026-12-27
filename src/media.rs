@@ -309,12 +309,27 @@ pub struct Edit {
     pub mutes: HashMap<i64, Vec<(f64, f64)>>,
     /// HDR sources only: true makes an SDR copy for sharing, false keeps 10-bit HDR.
     pub sdr: bool,
+    /// The finished file must stay under this many MB; 0 for no limit. Set bitrate with fitted_bitrate.
+    pub limit_mb: i64,
+}
+
+/// Per MB; the rest covers the container and one second of bitrate above average.
+const LIMIT_KBITS: f64 = 8000.0 * 0.93;
+
+/// The video bitrate (kbps) that keeps this many seconds under limit_mb, at most `highest`.
+pub fn fitted_bitrate(limit_mb: i64, seconds: f64, audio_tracks: usize, highest: i64) -> i64 {
+    highest.min((limit_mb as f64 * LIMIT_KBITS / seconds.max(0.1) - 192.0 * audio_tracks as f64) as i64)
 }
 
 impl Edit {
     pub fn new(start: f64, end: f64) -> Edit {
         Edit { start, end, encoder: "CPU H.264".into(), bitrate: 20000, audio: Vec::new(), crop: None, brightness: 0.0, contrast: 1.0,
-               saturation: 1.0, remix: false, resolution: None, fps: 0, upscale: false, mutes: HashMap::new(), sdr: true }
+               saturation: 1.0, remix: false, resolution: None, fps: 0, upscale: false, mutes: HashMap::new(), sdr: true, limit_mb: 0 }
+    }
+
+    /// Audio tracks in the exported file.
+    pub fn audio_tracks(&self) -> usize {
+        if self.remix { self.audio.len().min(1) } else { self.audio.len() }
     }
 
     fn colors_changed(&self) -> bool {
@@ -345,6 +360,10 @@ pub fn export_args(info: &Info, edit: &Edit, ffmpeg: &Path, destination: &Path) 
         return Err("Choose a start before the end, inside the clip.".into());
     }
     let copy = edit.encoder == COPY && audio_codec.is_none();
+    if edit.limit_mb > 0 && audio_codec.is_none() && edit.bitrate < 1000 {
+        let longest = (edit.limit_mb as f64 * LIMIT_KBITS / (1000 + 192 * edit.audio_tracks()) as f64) as i64;
+        return Err(format!("This selection is too long for {} MB. Trim it to {longest} seconds or less, or choose a larger preset.", edit.limit_mb));
+    }
     let encoder = ENCODERS.iter().find(|(label, _)| *label == edit.encoder).map(|(_, id)| *id);
     if audio_codec.is_none() && !copy && (encoder.is_none() || !(1000..=200_000).contains(&edit.bitrate)) {
         return Err("Choose an available encoder and valid bitrate.".into());
@@ -424,6 +443,9 @@ pub fn export_args(info: &Info, edit: &Edit, ffmpeg: &Path, destination: &Path) 
         args.extend([s("-c:v"), s("copy"), s("-avoid_negative_ts"), s("make_zero")]);
     } else {
         args.extend([s("-vf"), filters.join(","), s("-c:v"), s(encoder.unwrap_or("libx264")), s("-b:v"), format!("{}k", edit.bitrate)]);
+        if edit.limit_mb > 0 {
+            args.extend([s("-maxrate"), format!("{}k", edit.bitrate), s("-bufsize"), format!("{}k", edit.bitrate)]); // never far above the average
+        }
         if keep_hdr {
             args.extend(["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"].map(s));
             if edit.encoder == "AMD HEVC" {
@@ -691,6 +713,20 @@ mod tests {
         assert!(text.contains("-map 0:1 -filter:a:0 volume=1.0 -metadata:s:a:0 title=Mix -disposition:a:0 default"));
         assert!(text.contains("-map 0:3 -filter:a:1 volume=0.5 -metadata:s:a:1 title=Microphone -disposition:a:1 0"));
         assert!(text.ends_with("-c:a aac -b:a 192k -map_metadata -1 -map_chapters -1 -progress pipe:1 -nostats -movflags +faststart D:\\out.mp4"));
+    }
+
+    #[test]
+    fn a_size_limit_fits_the_length_and_refuses_one_too_long() {
+        assert_eq!(fitted_bitrate(20, 90.0, 1, 8000), 1461);
+        assert_eq!(fitted_bitrate(20, 5.0, 1, 8000), 8000);
+        let mut edit = Edit::new(0.0, 60.0);
+        (edit.limit_mb, edit.audio, edit.remix) = (20, vec![(1, "Mix".into(), 1.0)], true);
+        edit.bitrate = fitted_bitrate(20, 60.0, edit.audio_tracks(), 8000);
+        let args = joined(&export_args(&info(), &edit, Path::new("ffmpeg.exe"), Path::new("D:\\out.mp4")).unwrap());
+        assert!(args.contains("-b:v 2288k -maxrate 2288k -bufsize 2288k"), "{args}");
+        edit.bitrate = fitted_bitrate(20, 300.0, 1, 8000);
+        let error = export_args(&info(), &edit, Path::new("ffmpeg.exe"), Path::new("D:\\out.mp4")).unwrap_err();
+        assert!(error.contains("too long for 20 MB. Trim it to 124 seconds or less"), "{error}");
     }
 
     #[test]

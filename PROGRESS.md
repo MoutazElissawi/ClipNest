@@ -134,3 +134,10 @@ UI toolkit: Slint (user's choice). The Python app stays the shipping version unt
   the saving notification (now in tests/live_engine.rs), registering a game and reconnecting with a real recorder. Python's
   "Display with the active app" compares monitor names with GDI names, so it always picks the primary screen; Rust does not.
   Still missing: the frosted glass look (left for the redesign).
+- 2026-12-27 (Claude): "Quick: Discord 20 MB" / "Discord 100 MB" export presets. `Edit::limit_mb` with
+  `media::fitted_bitrate` picks the bitrate from the trimmed length (93% of the limit, maxrate and a one second buffer), and
+  follows the trim until the user changes the encoder, bitrate, size or rate. They export MP4, H.264, SDR, one audio track;
+  below 1,000 kbps the export says how long the selection may be (124 s for 20 MB with sound). `src/icons.rs`: the Dial's
+  menu shows game icons from ClipNest's own copies (DATA/game_icons/<game>.png, shared with Python), so they survive an
+  uninstall; a game that moved is searched for in Steam, Epic and Riot. Correction to 2026-12-26: more than the frosted
+  glass was still missing versus Python; see the open Dial gallery task.

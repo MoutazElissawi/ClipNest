@@ -9,6 +9,8 @@ Claim by replacing `[ ]` with `[claude]` or `[codex]` and landing that on main (
 - [ ] Frosted glass window look and its tint slider (Python's ui_theme "glass"); not ported yet.
 - [x] Theme fonts: loaded from the theme's folder at run time (slint's `unstable-fontique-012` feature).
 - [x] Missing Python features: notification order, screen, icon-only style, no focus / click-through / kept out of recordings; export beep; Register game folder; Reconnect capture now; editor encoder checks; theme fonts.
+- [x] Discord size presets and kept game icons, in step with the Python app.
+- [ ] The Dial's gallery, missed in the 2026-12-26 parity list: clip player with Strip and Grid views, favourite games (Python's game_gallery.py).
 - [x] Tag editing and Combine in the Clips page.
 - [x] First-run setup and error dialogs. (Real download not yet run: `cargo test --lib runtime::tests::real_download -- --ignored` when the user is not playing.)
 - [x] Editor UI (phase 5), first version: open from a clip's Edit button, scrub preview (player.rs), set start/end,

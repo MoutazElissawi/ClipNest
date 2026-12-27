@@ -58,8 +58,13 @@ export global Palette {
     in-out property <string> font: "";
 }
 
+// The mark before a game in the Dial's menu: its icon, or its first letter until one is known. "*" is every game and
+// "-" the desktop, which have drawings of their own.
+export struct GameMark { icon: image, letter: string }
+
 component NavItem inherits Rectangle {
     in property <string> text;
+    in property <GameMark> mark;
     in property <bool> active;
     callback clicked;
     // Exposed to UI Automation (screen readers, test tools) as a tab that is selected while active.
@@ -73,14 +78,30 @@ component NavItem inherits Rectangle {
     background: active ? Palette.panel : touch.has-hover ? Palette.hover : transparent;
     Text {
         accessible-role: none; // the tab's own label already says it
-        x: 12px;
-        width: parent.width - 24px;
+        x: root.mark.letter == "" ? 12px : 42px;
+        width: parent.width - self.x - 12px;
         text: root.text;
         color: root.active ? Palette.bright : Palette.muted;
         font-size: 14px;
         font-weight: root.active ? 600 : 400;
         vertical-alignment: center;
         overflow: elide;
+    }
+    if root.mark.letter == "*" || root.mark.letter == "-": Image {
+        source: root.mark.letter == "*" ? @image-url("../assets/menu-all.svg") : @image-url("../assets/menu-monitor.svg");
+        colorize: Palette.muted;
+        x: 12px; y: 8px; width: 20px; height: 20px;
+    }
+    if root.mark.icon.width > 0: Image {
+        source: root.mark.icon;
+        image-rendering: smooth;
+        x: 11px; y: 7px; width: 22px; height: 22px;
+    }
+    if root.mark.letter != "" && root.mark.letter != "*" && root.mark.letter != "-" && root.mark.icon.width == 0: Rectangle {
+        x: 11px; y: 7px; width: 22px; height: 22px;
+        border-radius: 5px;
+        background: Palette.raised;
+        Text { accessible-role: none; text: root.mark.letter; color: Palette.accent; font-size: 11px; font-weight: 700; }
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -520,6 +541,7 @@ export component AppWindow inherits Window {
     in property <[ClipRow]> clips;
     in property <string> clips-note: "";
     in property <[string]> games;
+    in property <[GameMark]> game-marks;
     in-out property <int> game-index;
     in-out property <string> query;
     in-out property <bool> favourites-only;
@@ -742,6 +764,7 @@ export component AppWindow inherits Window {
                     accessible-label: "Games";
                     for game[i] in root.games: NavItem {
                         text: game;
+                        mark: root.game-marks[i];
                         active: root.page == 1 && root.game-index == i;
                         clicked => { root.open-game(i); }
                     }

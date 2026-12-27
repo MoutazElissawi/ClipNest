@@ -10,6 +10,7 @@ pub mod engine;
 pub mod fullscreen;
 pub mod host;
 pub mod hotkeys;
+pub mod icons;
 pub mod join;
 pub mod library;
 pub mod media;
