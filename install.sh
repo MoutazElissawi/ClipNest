@@ -29,13 +29,25 @@ try:
 except RuntimeError as error:
     print("WARNING: ClipNest installs, but recording needs OBS Studio 30 or newer.\n" + str(error) + "\n")
 ') || true
+# Qt's X11 window plugin (used on X11 and for XWayland) needs libxcb-cursor, which some distributions leave out.
+if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q 'libxcb-cursor\.so\.0'; then
+    say "WARNING: libxcb-cursor is missing, so ClipNest's window cannot open on X11."
+    say "  Debian/Ubuntu/Mint: sudo apt install libxcb-cursor0   Fedora: sudo dnf install xcb-util-cursor"
+    say "  openSUSE: sudo zypper install libxcb-cursor0   Arch: sudo pacman -S xcb-util-cursor"
+    say ""
+fi
 command -v ffmpeg >/dev/null 2>&1 || say "Note: install ffmpeg to use the clip editor's exports (recording does not need it)."
 
 say "Installing ClipNest into $PREFIX ..."
 mkdir -p "$PREFIX"
 rm -rf "$PREFIX/app.new"
 mkdir -p "$PREFIX/app.new"
-cp -R "$HERE/clipnest" "$HERE/main.py" "$HERE/requirements.txt" "$HERE/LICENSE.txt" "$HERE/THIRD_PARTY.md" "$PREFIX/app.new/"
+cp -R "$HERE/clipnest" "$HERE/themes" "$HERE/main.py" "$HERE/README.md" "$HERE/requirements.txt" "$HERE/LICENSE.txt" "$HERE/THIRD_PARTY.md" "$PREFIX/app.new/"
+if [ -d "$HERE/tools" ]; then
+    cp -R "$HERE/tools" "$PREFIX/app.new/"
+else
+    say "Note: auto captions need the .tar.gz from the Releases page; the source code does not include their speech tool."
+fi
 find "$PREFIX/app.new" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 if [ ! -x "$PREFIX/venv/bin/python" ]; then

@@ -3,7 +3,7 @@
   #error Supply /DPayloadDir with the staged runtime directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.1.1"
+  #define AppVersion "2.5.0"
 #endif
 [Setup]
 AppId={{B802DB77-26F6-4806-BBF3-2AC0BE0B48E4}
@@ -23,6 +23,9 @@ OutputDir=..\dist
 OutputBaseFilename=ClipNest-Setup-{#AppVersion}-x64
 Compression=lzma2
 SolidCompression=yes
+; ffmpeg.exe and ffprobe.exe are 110 MB each and nearly the same: a dictionary that spans one stores the other almost free.
+LZMADictionarySize=131072
+LZMAUseSeparateProcess=yes
 AppMutex=Local\ClipNest.Running
 CloseApplications=no
 RestartApplications=no
@@ -40,6 +43,10 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Icons]
 Name: "{autoprograms}\ClipNest"; Filename: "{app}\ClipNest.exe"; WorkingDir: "{app}"; IconFilename: "{app}\clipnest\assets\clipnest.ico"; AppUserModelID: "ClipNest.Desktop"
 Name: "{autodesktop}\ClipNest"; Filename: "{app}\ClipNest.exe"; WorkingDir: "{app}"; Tasks: desktopicon; IconFilename: "{app}\clipnest\assets\clipnest.ico"; AppUserModelID: "ClipNest.Desktop"
+
+[Registry]
+; ClipNest writes this itself (Settings > Startup); uninstalling removes it.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ClipNest"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\ClipNest.exe"; WorkingDir: "{app}"; Description: "Launch ClipNest"; Flags: nowait postinstall skipifsilent

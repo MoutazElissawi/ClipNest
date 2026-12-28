@@ -12,13 +12,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.1.1'
+VERSION = '2.5.0'
 # Only what the app needs to run, plus its license notices and README.
 PUBLIC_FILES = ('main.py', 'bootstrap.py', 'Launch_ClipNest.pyw', 'Start_ClipNest.bat', 'Launch_Classic_Mode.bat',
                 'requirements.txt', 'LICENSE.txt', 'THIRD_PARTY.md', 'README.md')
 
 
-def copy_public(destination, *, build_sources=True):
+def copy_public(destination, *, build_sources=True, source_release=False):
+    """The installer payload; with source_release, also the regression tests and TESTCASES.md."""
     destination.mkdir(parents=True, exist_ok=True)
     for name in PUBLIC_FILES:
         shutil.copy2(ROOT / name, destination / name)
@@ -28,6 +29,10 @@ def copy_public(destination, *, build_sources=True):
         # GPL: the installer ships its build scripts and launcher source (packaging/, incl. Build_Installer.bat).
         shutil.copytree(ROOT / 'packaging', destination / 'packaging',
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    if source_release:
+        shutil.copy2(ROOT / 'TESTCASES.md', destination / 'TESTCASES.md')
+        shutil.copytree(ROOT / 'tests', destination / 'tests',
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.pytest_cache'))
 
 
 def copy_runtime(base, destination):
@@ -57,15 +62,15 @@ def find_compiler(explicit=None):
     return next((Path(p) for p in candidates if p and Path(p).is_file()), None)
 
 
-def copy_ffmpeg(source, target):
+def copy_tool(source, target, *programs):
     """Accept a complete redistribution folder, not an arbitrary EXE from PATH."""
     source = source.resolve()
-    if not all((source / n).is_file() for n in ('ffmpeg.exe', 'ffprobe.exe', 'REDISTRIBUTION.md')):
-        raise RuntimeError('FFmpeg folder must contain ffmpeg.exe, ffprobe.exe and REDISTRIBUTION.md. See packaging/BUILD.md.')
+    if not all((source / n).is_file() for n in (*programs, 'REDISTRIBUTION.md')):
+        raise RuntimeError(f'{source} must contain {", ".join(programs)} and REDISTRIBUTION.md. See packaging/BUILD.md.')
     if not any(p.is_file() and ('license' in p.name.lower() or 'copying' in p.name.lower()) for p in source.rglob('*')):
-        raise RuntimeError('Keep FFmpeg distribution license files in the supplied folder.')
+        raise RuntimeError(f'Keep the license files in {source}.')
     if not (source / 'REDISTRIBUTION.md').read_text(encoding='utf-8').strip():
-        raise RuntimeError('FFmpeg REDISTRIBUTION.md must identify its build and corresponding source.')
+        raise RuntimeError('REDISTRIBUTION.md must identify the build and corresponding source.')
     shutil.copytree(source, target)
 
 
@@ -111,7 +116,7 @@ def build(args):
         host_env['PYTHONHOME'] = str(runtime)
         host_env['PYTHONPATH'] = str(payload)
         checked = subprocess.run([str(host_dir / 'clipnest-host.exe'), '-u', '-s', '-c',
-                        'import ssl, ctypes, sys, clipnest.native_host; from pathlib import Path; '
+                        'import ssl, ctypes, sys, clipnest.recorder.native_host; from pathlib import Path; '
                         'assert Path(sys.executable).name == "clipnest-host.exe"; '
                         'print(sys.stdin.readline().strip(), flush=True)'],
                        cwd=payload, env=host_env, check=True, timeout=60,
@@ -119,13 +124,16 @@ def build(args):
         if checked.stdout.strip() != 'ClipNest recorder pipe check':
             raise RuntimeError('Branded recorder failed its inherited stdin/stdout check')
     if args.ffmpeg_dir:
-        copy_ffmpeg(args.ffmpeg_dir, payload / 'tools/ffmpeg')
+        copy_tool(args.ffmpeg_dir, payload / 'tools/ffmpeg', 'ffmpeg.exe', 'ffprobe.exe')
         for name in ('ffmpeg', 'ffprobe'):
             subprocess.run([str(payload / f'tools/ffmpeg/{name}.exe'), '-version'], check=True, env=env)
+    if args.whisper_dir:
+        copy_tool(args.whisper_dir, payload / 'tools/whisper', 'whisper-cli.exe')
+        subprocess.run([str(payload / 'tools/whisper/whisper-cli.exe'), '--version'], check=True, env=env)
     deps = subprocess.check_output([str(runtime / 'python.exe'), '-s', '-E', '-c',
         'import importlib.metadata as m,json; print(json.dumps({d.metadata["Name"]:d.version for d in m.distributions()}))'], env=env, text=True)
     (payload / 'BUILD-INFO.json').write_text(json.dumps(dict(version=VERSION, python=platform.python_version(),
-        dependencies=json.loads(deps), bundled_ffmpeg=bool(args.ffmpeg_dir)), indent=2), encoding='utf-8')
+        dependencies=json.loads(deps), bundled_ffmpeg=bool(args.ffmpeg_dir), bundled_whisper=bool(args.whisper_dir)), indent=2), encoding='utf-8')
     print(f'Staged: {payload}')
     if args.stage_only:
         return
@@ -142,6 +150,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--iscc', help='Full path to ISCC.exe')
     parser.add_argument('--ffmpeg-dir', type=Path, help='Prepared FFmpeg redistribution folder')
+    parser.add_argument('--whisper-dir', type=Path, help='Prepared whisper.cpp folder, for auto captions')
     parser.add_argument('--stage-only', action='store_true', help='Prepare and check payload without compiling')
     args = parser.parse_args()
     try:

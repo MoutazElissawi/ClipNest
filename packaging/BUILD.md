@@ -21,13 +21,15 @@ The installer creates per-user shortcuts under `%LOCALAPPDATA%\Programs\ClipNest
 
 First launch downloads and verifies the existing pinned official OBS runtime in a visible progress dialog. No system Python or separate OBS installation is needed by installer users. This is not an offline installer. No automatic updater or signing certificate is included. The installer is unsigned; building it does not establish a verified publisher.
 
-## Optional bundled FFmpeg
+## Bundled FFmpeg
 
-Default builds retain the existing separate FFmpeg requirement. To include it:
+Release installers include FFmpeg since 2.5.0. A build without `--ffmpeg-dir` leaves it out, and users must then install it themselves. To include it:
 
 - Prepare a folder with `ffmpeg.exe`, `ffprobe.exe`, any required DLLs, and the selected distribution's license/notice files.
 - Include a `REDISTRIBUTION.md` identifying the exact build, its origin, configuration and how recipients receive its corresponding source. Keep needed source archives with the folder or distribute corresponding source alongside the release as required by that build's license. A link or a file named REDISTRIBUTION.md alone is not a compliance guarantee.
 - Run `packaging\Build_Installer.bat --ffmpeg-dir "C:\your\prepared-ffmpeg"`.
+
+Auto captions need whisper.cpp in the same way: prepare a folder with `whisper-cli.exe`, its `whisper` and `ggml` DLLs, the Visual C++ DLLs they load (including `vcomp140.dll`), its license and a `REDISTRIBUTION.md`, and add `--whisper-dir "C:\your\prepared-whisper"`. The speech model is not included: ClipNest downloads it when captions are first used.
 
 The whole supplied folder is copied, so include only redistributable files. Prefer an official-download-page-listed distribution with H.264/NVENC/AV1 support suitable for your users. ClipNest automatically discovers bundled tools; an existing valid custom FFmpeg path takes priority. This build recipe deliberately does not silently redistribute arbitrary tools from your PATH.
 

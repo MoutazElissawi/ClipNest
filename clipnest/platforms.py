@@ -21,9 +21,9 @@ LINUX = sys.platform.startswith("linux")
 OBS_NIX_PLATFORM_X11_EGL, OBS_NIX_PLATFORM_WAYLAND = 1, 2
 MIN_OBS_MAJOR = 30
 
-LINUX_ENCODERS = {"NVIDIA H.264": "obs_nvenc_h264_tex", "NVIDIA AV1": "obs_nvenc_av1_tex",
-                  "AMD/Intel H.264 (VAAPI)": "ffmpeg_vaapi_tex", "AMD/Intel HEVC (VAAPI)": "hevc_ffmpeg_vaapi_tex",
-                  "AMD/Intel AV1 (VAAPI)": "av1_ffmpeg_vaapi_tex", "CPU H.264 (fallback)": "obs_x264"}
+LINUX_ENCODERS = {"H.264 (NVENC)": "obs_nvenc_h264_tex", "AV1 (NVENC)": "obs_nvenc_av1_tex",
+                  "H.264 (VAAPI)": "ffmpeg_vaapi_tex", "HEVC (VAAPI)": "hevc_ffmpeg_vaapi_tex",
+                  "AV1 (VAAPI)": "av1_ffmpeg_vaapi_tex", "H.264 (x264)": "obs_x264"}
 # OBS 30 (Ubuntu 24.04, Debian 13) has no obs-nvenc module; NVENC lives in obs-ffmpeg under older ids.
 ENCODER_FALLBACKS = {"obs_nvenc_h264_tex": ("jim_nvenc", "ffmpeg_nvenc"),
                      "obs_nvenc_av1_tex": ("jim_av1_nvenc", "ffmpeg_av1_nvenc")}
@@ -50,6 +50,18 @@ INSTALL_HINT = ("Install OBS Studio 30 or newer from your distribution's package
                 "'sudo apt install obs-studio', Fedora 'sudo dnf install obs-studio', Arch 'sudo pacman -S obs-studio', "
                 "openSUSE 'sudo zypper install obs-studio', Void 'sudo xbps-install obs'. Then start ClipNest again.")
 CHECK_HINT = "For details, run 'clipnest --check-obs' in a terminal."
+
+
+def qt_platform_args(env=None):
+    """Extra QApplication arguments. On Wayland, ClipNest's windows run through XWayland, because Wayland
+    lets no app place its own windows: notifications would open over the app instead of the corner set
+    in Settings. Capture still uses Wayland's screen share (that follows the session, not Qt).
+    CLIPNEST_NATIVE_WAYLAND=1, or QT_QPA_PLATFORM, keeps Qt's own choice."""
+    env = os.environ if env is None else env
+    if (LINUX and wayland(env) and env.get("DISPLAY") and not env.get("QT_QPA_PLATFORM")
+            and env.get("CLIPNEST_NATIVE_WAYLAND") != "1"):
+        return ["-platform", "xcb"]
+    return []
 
 
 def wayland(env=None):
