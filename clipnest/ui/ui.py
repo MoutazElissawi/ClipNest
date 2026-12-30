@@ -21,7 +21,7 @@ from .. import autostart
 from ..recorder.hotkeys import Hotkeys, parse_hotkey
 from .shortcut_field import ShortcutField
 
-from .theme import apply_theme, normalize_theme
+from .theme import apply_theme, normalize_theme, steady_digits
 from .notifications import Notifications
 from .desktop import show_centered
 from .window_frame import DesktopWindow
@@ -368,7 +368,7 @@ class Window(DesktopWindow):
         recording.setObjectName('captureCard')
         body = QVBoxLayout(recording)
         body.addWidget(self.card_heading('Recording', 'record'))
-        self.record_metric = QLabel('00:00:00')
+        self.record_metric = steady_digits(QLabel('00:00:00'))
         self.record_metric.setObjectName('metric')
         body.addWidget(self.record_metric)
         self.record_hint = QLabel('Elapsed time')

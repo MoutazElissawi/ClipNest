@@ -48,6 +48,7 @@ class Job(QThread):
 
 
 from .desktop import DefaultAudioOutput, show_centered, ItemDelegate, SeekSlider
+from .theme import steady_digits
 from .window_frame import DesktopWindow
 from .playback_lifecycle import PlaybackLifecycle
 from .frame_step import FrameStepper
@@ -211,7 +212,7 @@ class Editor(DesktopWindow):
         selection.clicked.connect(self.play_selection)
         transport.addWidget(selection)
         transport.addStretch()
-        self.clock = QLabel('0.0 / 0.0 s')
+        self.clock = steady_digits(QLabel('0.0 / 0.0 s'))
         preview_options_clock = self.clock
         preview_options = QHBoxLayout()
         self.show_edits = QCheckBox('Show crop / colors live')

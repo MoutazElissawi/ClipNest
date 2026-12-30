@@ -19,6 +19,7 @@ from ..config import DATA
 from ..clips.editor_assets import thumbnail, captured_file
 from ..clips.media import tools_path
 from .preview import VIDEO_EXTENSIONS, VideoCanvas
+from .theme import steady_digits
 from .desktop import ClipActions, SmoothList, DefaultAudioOutput, reveal_file, SeekSlider, same_file
 from ..clips.library import Annotations, matches, media_files
 
@@ -618,7 +619,7 @@ class QuickPlayer(QWidget):
         self.seek.sliderReleased.connect(self.end_seek)
         self.resume_after_seek = False
         row.addWidget(self.seek, 1)
-        self.time = QLabel('00:00 / 00:00')
+        self.time = steady_digits(QLabel('00:00 / 00:00'))
         row.addWidget(self.time)
         self.next = QPushButton('Next ›')
         self.next.clicked.connect(lambda: self.open_index(self.index+1))

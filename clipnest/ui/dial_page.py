@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
 from .branding import app_icon
 from .. import platforms
 from .external_theme import DEFAULT_COLORS, active_palette
+from .theme import steady_digits
 
 
 def theme_color(role):
@@ -230,7 +231,7 @@ class DialPage(QWidget):
         left = QVBoxLayout()
         left.setSpacing(14)
         card, body = self.card('Recording')
-        self.timer = QLabel('00:00:00')
+        self.timer = steady_digits(QLabel('00:00:00'))
         self.timer.setObjectName('dialTimer')
         body.addWidget(self.timer)
         self.record = QPushButton('Start recording')

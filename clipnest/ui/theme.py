@@ -455,6 +455,15 @@ QTableWidget::item:focus { outline: 0; }
 """
 
 
+def steady_digits(label):
+    """Gives every digit the same width, so a running timer does not jump sideways as it counts."""
+    from PySide6.QtGui import QFont
+    font = label.font()
+    font.setFeature(QFont.Tag('tnum'), 1)
+    label.setFont(font)
+    return label
+
+
 def apply_theme(window, value, extra_qss=""):
     value = normalize_theme(value)
     window._theme = value

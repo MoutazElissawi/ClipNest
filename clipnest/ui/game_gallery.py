@@ -22,6 +22,7 @@ from .dial_page import SlideSwitch, theme_color
 from .gallery import ClipDeletion, GalleryScan, card_icon, clock
 from ..clips.library import Annotations, SKIPPED_FOLDERS
 from .preview import VideoCanvas
+from .theme import steady_digits
 
 STATE_FILE = 'dial_gallery.json'  # {"favorite_games": [...], "view": "strip" | "grid"}
 ICONS_FILE = 'game_icons.json'  # {"game folder": "path of the game's .exe" or "" when none was found}
@@ -419,7 +420,7 @@ class ClipStage(QWidget):
         self.seek.sliderPressed.connect(self.begin_seek)
         self.seek.sliderReleased.connect(self.end_seek)
         self.resume = False
-        self.time = QLabel('00:00 / 00:00')
+        self.time = steady_digits(QLabel('00:00 / 00:00'))
         self.time.setObjectName('stageTime')
         self.mute = QPushButton()
         self.mute.setObjectName('stageMute')
