@@ -54,6 +54,8 @@ HEALTH_SAMPLE_SECONDS = 2
 DISPLAY_CHANGED = "Display configuration changed"
 AUTO_START_RETRY_SECONDS = 5
 RECOVERY_RETRIES = 3  # after a GPU hang the killed host can hold its files for several seconds
+LOST_RESTART_SECONDS = 60  # a recorder that dies again this soon stays stopped
+ENDED_BY_WINDOWS = 0x40010004  # exit code of a process Windows closes while shutting down
 RECOVERY_FAILED = ('Replay is not running', 'ClipNest could not restart the recorder. Press Start engine to try again.', 'error')
 AUTO_START_RETRIES = 6  # about half a minute for devices to appear after sign-in
 JOURNAL = DATA / "pending.json"
@@ -110,6 +112,7 @@ class Engine(QThread):
         self.archive_retry = []
         self.next_retry = 0
         self.recovery_intent = None
+        self.last_lost_restart = float('-inf')
         self.capture_missing_since = None
         self.last_health_recovery = 0.0
         self.system_suspended = False
@@ -288,8 +291,19 @@ class Engine(QThread):
                         self.announced_active = {'record': False, 'replay': False}
                     else:
                         self.notify('Recorder disconnected', 'The recorder connection was lost. Check recorder logs.', 'error')
+                    code = self.rpc.process.returncode
                     self.drop_client()
                     self.error.emit(f"Native recorder connection lost: {exc}. Check _Unsorted for completed files and native-engine.log for details.")
+                    self.restart_lost_recorder(active, code)
+
+    def restart_lost_recorder(self, active, code):
+        """Bring back a recorder that died while capturing. Without this, replay stayed off until someone noticed."""
+        now = time.monotonic()
+        if not active or code == ENDED_BY_WINDOWS or now - self.last_lost_restart < LOST_RESTART_SECONDS:
+            return
+        self.last_lost_restart = now
+        self.recovery_intent = {name: name in active for name in ('record', 'replay')}
+        self.submit('retry_recovery', ('The recorder stopped', RECOVERY_RETRIES))
 
     def drop_client(self):
         """Disconnect a failed recorder; one that will not exit stays tracked until shutdown."""
@@ -717,6 +731,7 @@ class Engine(QThread):
         """
         self.game_layer_on = None
         self.layer_hooked, self.layer_hwnd = False, None
+        self.layer_rects, self.layer_placed = {}, None  # an earlier All displays layout
         if self.settings.get("capture_target", "display") not in ("display", "displays") or not self.settings.get("game_layer", True):
             return
         kind = input_kind(kinds, "game_capture")

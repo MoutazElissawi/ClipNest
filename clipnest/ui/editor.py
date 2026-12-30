@@ -703,7 +703,7 @@ class Editor(DesktopWindow):
         try:
             ffmpeg, _ = tools_path(self.prefs.get('ffmpeg_folder', ''))
             edit = self.current_edit()
-            edit.encoder, edit.bitrate = 'H.264 (x264)', 8000
+            edit.encoder, edit.bitrate, edit.sdr = 'H.264 (x264)', 8000, True  # H.264 cannot keep HDR
             if self.preview_temp:
                 self.preview_temp.cleanup()
             self.preview_temp = tempfile.TemporaryDirectory(prefix='clipnest-preview-')

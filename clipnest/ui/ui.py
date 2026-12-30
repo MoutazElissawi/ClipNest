@@ -1353,8 +1353,10 @@ class Window(DesktopWindow):
         self.notifications.settings = self.settings
         self.gallery.storage.root = Path(data["output"])
         self.gallery.storage.quota = data.get("storage_limit_gb", 0)
-        self.gallery.root = Path(data["output"])
+        self.gallery.root = self.game_gallery.root = self.game_rail.root = Path(data["output"])
         self.gallery.refresh()
+        self.game_rail.refresh()
+        self.game_gallery.refresh(automatic=True)
         if self.editor is not None:
             self.editor.clips_folder = Path(data["output"])
         self.update_shortcut_label()

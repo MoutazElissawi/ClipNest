@@ -89,25 +89,31 @@ class X11Hotkeys:
         return 0
 
     def configure(self, bindings):
-        """bindings: [((mods, vk), command)] from hotkeys.parse_hotkey."""
+        """bindings: [((mods, vk), command)] from hotkeys.parse_hotkey. Returns the commands whose shortcut another
+        program holds or this keyboard has no key for; the others work."""
         self.close()
+        refused = []
         previous = self.x.XSetErrorHandler(ctypes.cast(self.on_error, ctypes.c_void_p))
         try:
             for parsed, command in bindings:
                 mask, sym = keysym(parsed)
                 code = self.x.XKeysymToKeycode(self.display, sym)
                 if not code:
-                    raise ValueError("This keyboard layout has no key for that shortcut. Choose another in Settings.")
+                    refused.append(command)
+                    continue
                 self.failed = False
                 for lock in LOCK_VARIANTS:
                     self.x.XGrabKey(self.display, code, mask | lock, self.root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC)
                 self.x.XSync(self.display, 0)
-                self.grabs[(code, mask)] = command
                 if self.failed:
-                    self.close()
-                    raise ValueError("A shortcut is already in use. Choose another in Settings and apply it.")
+                    for lock in LOCK_VARIANTS:  # some variants of it may have been granted
+                        self.x.XUngrabKey(self.display, code, mask | lock, self.root)
+                    refused.append(command)
+                else:
+                    self.grabs[(code, mask)] = command
         finally:
             self.x.XSetErrorHandler(previous)
+        return refused
 
     def poll(self):
         result = []

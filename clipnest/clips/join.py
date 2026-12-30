@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 from ..recorder.catalog import parse_clip_name
-from .media import probe, Edit, export_args, file_identity, run_ffmpeg
+from .media import probe, Edit, export_args, file_identity, run_ffmpeg, publish_new
 
 
 def oldest_first(paths):
@@ -107,9 +107,8 @@ def combine(paths, ffmpeg, ffprobe, target, reencode=False, encoder='H.264 (x264
             raise ValueError('Output audio verification failed. No file was published.')
         if any(file_identity(path) != identity for path, identity in zip(paths, identities)):
             raise ValueError('A source changed during combining. No file was published.')
-        # Hard-link publication is exclusive and on the destination filesystem.
         if cancel.is_set():
             raise ValueError('Combine cancelled.')
-        os.link(output, target)
+        publish_new(output, target)
     progress(100)
     return str(target)

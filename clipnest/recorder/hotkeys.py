@@ -117,7 +117,7 @@ class Hotkeys:
             raise ValueError("Replay and record shortcuts must be different.")
         self.close()
         if platforms.LINUX:
-            self._configure_x11(combinations, ptt)
+            self._configure_x11(combinations, ptt, (replay, record))
             return
         if os.name != "nt":
             return
@@ -139,19 +139,22 @@ class Hotkeys:
         if taken:
             raise ValueError("A shortcut is already in use. Choose another in Settings and apply it.")
 
-    def _configure_x11(self, combinations, ptt):
+    def _configure_x11(self, combinations, ptt, texts):
         backend = x11()
         if backend is None:
             return  # pure Wayland: use a system shortcut that runs "clipnest --save-replay"
         commands = ("save_replay", "toggle_record")
-        backend.configure(list(zip(combinations, commands)))  # raises when another app holds a shortcut
+        refused = backend.configure(list(zip(combinations, commands)))
         self.registered.append("x11")
         if self.deliver is not None:
-            combos = [(command, mods, vk) for command, (mods, vk) in zip(commands, combinations)]
+            combos = [(command, mods, vk) for command, (mods, vk) in zip(commands, combinations) if command not in refused]
             self.watch = ExtraModifierWatch(combos, self.deliver, ptt_changed=self.ptt_changed,
                                             get=backend.get_async_key_state, pump=backend.poll)
             self.set_ptt(ptt)
             self.watch.start()
+        if refused:
+            taken = ' and '.join(text for command, text in zip(commands, texts) if command in refused)
+            raise ValueError(f"{taken} is used by another app or missing on this keyboard. Choose another shortcut in Settings and apply it. Your other shortcuts still work.")
 
     def set_ptt(self, text):
         """Watch the push-to-talk key, or stop watching it with None."""

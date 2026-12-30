@@ -11,14 +11,18 @@ from ..clips.join import copy_compatible, combine, oldest_first
 
 def combined_name(paths):
     """The first clip's name followed by each later clip's number, in the first clip's folder:
-    Helldivers 2_11-11-2026_00-50-41_423062 and ..._816355 give Helldivers 2_11-11-2026_00-50-41_423062_816355."""
+    Helldivers 2_11-11-2026_00-50-41_423062 and ..._816355 give Helldivers 2_11-11-2026_00-50-41_423062_816355.
+    Many clips would make a name longer than Windows allows, so those are only counted."""
     first = Path(paths[0])
     parts = [first.stem]
     for path in paths[1:]:
         parsed = parse_clip_name(Path(path).name)
         parts.append(parsed[2] if parsed and parsed[2] else Path(path).stem)
     suffix = first.suffix.lower() if first.suffix.lower() in ('.mkv', '.mp4') else '.mkv'
-    target = first.with_name('_'.join(parts) + suffix)
+    name = '_'.join(parts)
+    if len(name) > 150:
+        name = f'{first.stem}_and_{len(paths) - 1}_more'
+    target = first.with_name(name + suffix)
     while target.exists():  # never replace a file
         target = target.with_stem(target.stem + '_copy')
     return target

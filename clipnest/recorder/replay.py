@@ -17,7 +17,7 @@ import threading
 import time
 from fractions import Fraction
 from ..config import MAX_TRACKS
-from ..clips.media import run
+from ..clips.media import publish_new, run
 
 
 class ReplayCancelled(RuntimeError):
@@ -251,7 +251,7 @@ def concat_segments(segments, ffmpeg, destination, cancel=None):
                  '-map', '0', '-c', 'copy', '-avoid_negative_ts', 'disabled', '-t', f'{sum(s.duration for s in segments):.9f}', str(partial)], timeout=180, cancel=cancel)
         if r.returncode or not partial.exists() or not partial.stat().st_size:
             raise ValueError(r.stderr[-2000:] or 'Could not join replay segments')
-        os.link(partial, destination)
+        publish_new(partial, destination)
     return str(destination)
 
 

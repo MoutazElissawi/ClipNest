@@ -16,11 +16,11 @@ Instant replay and screen recording, using your distribution's OBS Studio as the
 
 ## Install
 
-Download `ClipNest-2.5.0-linux-x64.tar.gz` from the [Releases](https://github.com/MoutazElissawi/ClipNest/releases) page, then:
+Download `ClipNest-2.5.1-linux-x64.tar.gz` from the [Releases](https://github.com/MoutazElissawi/ClipNest/releases) page, then:
 
 ```sh
-tar xzf ClipNest-2.5.0-linux-x64.tar.gz
-cd ClipNest-2.5.0-linux-x64
+tar xzf ClipNest-2.5.1-linux-x64.tar.gz
+cd ClipNest-2.5.1-linux-x64
 ./install.sh
 ```
 

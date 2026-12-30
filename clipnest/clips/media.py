@@ -463,6 +463,19 @@ def run_ffmpeg(args, duration, cancel, progress, cancelled, failed, cwd=None):
             process.stdout.close()
 
 
+def publish_new(partial, target):
+    """Give a finished file its final name, never replacing another file. A hard link does both in one step;
+    exFAT and FAT32 drives have none, so there the file is moved instead."""
+    try:
+        os.link(partial, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        if os.path.lexists(target):  # on Windows the move itself refuses too
+            raise FileExistsError(f'{target} already exists.') from None
+        os.rename(partial, target)
+
+
 def export_clip(info, edit, ffmpeg, target, cancel=None, progress=None, *, overwrite=False, expected_target=None):
     target = Path(target).resolve()
     if target.suffix.lower() not in ('.mkv', '.mp4', '.mp3', '.wav', '.flac', '.m4a'):
@@ -495,9 +508,9 @@ def export_clip(info, edit, ffmpeg, target, cancel=None, progress=None, *, overw
                     raise ValueError('The destination changed during export. It was not replaced.')
                 os.replace(partial, target)
             else:
-                os.link(partial, target)
+                publish_new(partial, target)
         except OSError as exc:
-            raise ValueError(f'Cannot publish export safely. Choose a new name on an NTFS/local drive. {exc}') from exc
+            raise ValueError(f'Cannot publish export safely. Choose a new name or another folder. {exc}') from exc
         if progress:
             progress(100)
     return str(target)
